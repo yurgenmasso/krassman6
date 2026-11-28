@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Krassman 6</string>
-    <string name="title_activity_main">Krassman 6</string>
+    <string name="app_name">Krassman 1.0.1</string>
+    <string name="title_activity_main">Krassman 1.0.1</string>
     <string name="package_name">com.krassman6.game</string>
     <string name="custom_url_scheme">com.krassman6.game</string>
 </resources>

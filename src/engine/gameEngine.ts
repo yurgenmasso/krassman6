@@ -1,29 +1,37 @@
 import * as THREE from 'three';
 import {
+  ActiveStatusEffect,
   ArmorSet,
   ArmorSlot,
   ArmorTier,
   BlockId,
   CustomBlockDef,
   FurnitureId,
+  GameSettings,
   HotbarItem,
   NpcId,
   NukeId,
   PlacedFurnitureRecord,
   PlacedNpcRecord,
-  SaveDataV2,
+  PlacedVaultDoorRecord,
+  SaveData101,
+  StatusEffectId,
+  StructureId,
+  ToolId,
   VehicleId,
 } from '../types';
 import { BLOCK_CATALOG, DEFAULT_HOTBAR } from '../data/catalog';
 import { createVoxelAtlas, VoxelAtlasBundle } from './textures';
-import { VoxelWorld, WATER_LEVEL, WORLD_X, WORLD_Z } from './voxelWorld';
-import { createFurnitureMesh, FURNITURE_CATALOG, setLampLit } from '../mods/furniture';
+import { InfiniteVoxelWorld, WATER_LEVEL } from '../world/infiniteWorld';
+import { stampStructure, STRUCTURE_CATALOG } from '../world/structures';
+import { createFurnitureMesh, FURNITURE_CATALOG } from '../mods/furniture';
+import { createVaultDoor, LiveVaultDoor, updateVaultDoor } from '../mods/vaultDoor';
 import { createVehicleMesh, LiveVehicle, VEHICLE_CATALOG } from '../mods/vehicles';
 import { NUKE_CATALOG, NukeSystem } from '../mods/nukes';
-import { createNpcMesh, LiveNpc, NPC_CATALOG } from '../mods/npcs';
+import { createUprightNpcMesh, LiveNpc, NPC_CATALOG } from '../mods/npcs';
 import { sfx } from '../audio/sfx';
 
-const SAVE_KEY = 'krassman6_save_v2';
+const SAVE_KEY = 'krassman_1_0_1_save';
 
 function disposeObject3D(obj: THREE.Object3D) {
   obj.traverse((child) => {
@@ -38,20 +46,22 @@ function disposeObject3D(obj: THREE.Object3D) {
 
 export interface EngineSnapshot {
   coords: { x: number; y: number; z: number };
+  biome: string;
+  loadedChunks: number;
   daysPlayed: number;
-  timeOfDay: number;
   isNight: boolean;
-  rainEnabled: boolean;
+  settings: GameSettings;
+  health: number;
+  hunger: number;
   flying: boolean;
-  inWater: boolean;
-  sprinting: boolean;
+  inLiquid: BlockId | null;
+  activeEffects: ActiveStatusEffect[];
   hotbar: HotbarItem[];
   activeSlot: number;
   activeVehicle: LiveVehicle | null;
   nearVehicle: LiveVehicle | null;
   screenFlashAlpha: number;
   armor: ArmorSet;
-  completedChallenges: string[];
 }
 
 export interface EngineCallbacks {
@@ -64,17 +74,30 @@ export class KrassmanEngine {
   public readonly camera: THREE.PerspectiveCamera;
   public readonly renderer: THREE.WebGLRenderer;
   public readonly atlas: VoxelAtlasBundle;
-  public readonly world: VoxelWorld;
+  public readonly world: InfiniteVoxelWorld;
+
+  // Settings & Survival Stats
+  public settings: GameSettings = {
+    mode: 'creativo',
+    difficulty: 'normal',
+    renderDistance: 4,
+    volume: 0.7,
+  };
+  public health = 100;
+  public hunger = 100;
+  public daysPlayed = 1;
+  public timeOfDay = 0.24;
+  public paused = true;
 
   // Player state
-  public playerPos = new THREE.Vector3(28.5, 8, 32.5);
+  public playerPos = new THREE.Vector3(0.5, 15, 0.5);
   public playerVel = new THREE.Vector3();
-  public yaw = -Math.PI / 2; // facing toward the sandy beach & clean ocean
-  public pitch = -0.1;
+  public yaw = -Math.PI / 2; // facing +X toward NPCs, beach & ocean
+  public pitch = -0.06;
   public isGrounded = false;
   public flying = false;
-  public inWater = false;
-  private wasInWater = false;
+  public inLiquid: BlockId | null = null;
+  private wasInLiquid = false;
   private bobPhase = 0;
   private bobOffset = 0;
 
@@ -88,33 +111,31 @@ export class KrassmanEngine {
     nitro: false,
   };
 
-  // Creative World State
-  public daysPlayed = 1;
-  public timeOfDay = 0.22; // bright morning/daylight
-  public rainEnabled = false;
+  // Inventory, Armor & Custom Blocks
   public hotbar: HotbarItem[] = DEFAULT_HOTBAR.map((i) => ({ ...i }));
   public activeSlot = 0;
   public armor: ArmorSet = { casco: 'none', pechera: 'none', pantalon: 'none', botas: 'none' };
   public customBlocks: CustomBlockDef[] = [];
-  public completedChallenges: string[] = [];
-  public paused = false;
 
-  // Entities
+  // Active Status Effects
+  public activeEffects = new Map<StatusEffectId, ActiveStatusEffect>();
+
+  // World Entities
   private furnitureRecords: PlacedFurnitureRecord[] = [];
   private furnitureMeshes = new Map<string, THREE.Group>();
+  private vaultDoors: LiveVaultDoor[] = [];
   private vehicles: LiveVehicle[] = [];
   public activeVehicle: LiveVehicle | null = null;
   private npcs: LiveNpc[] = [];
   private nukes: NukeSystem;
 
-  // Visual helpers
+  // Helpers
   private highlightBox: THREE.LineSegments;
-  private rainPoints: THREE.Points;
-  private rainPositions: Float32Array;
   private clock = new THREE.Clock();
   private rafId = 0;
   private hudTimer = 0;
   private saveTimer = 0;
+  private envCheckTimer = 0;
   private engineSoundTimer = 0;
   private lastUpTapTime = 0;
 
@@ -123,10 +144,9 @@ export class KrassmanEngine {
       68,
       container.clientWidth / Math.max(1, container.clientHeight),
       0.2,
-      220
+      210
     );
 
-    // Maximum mobile 60 FPS configuration
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
       powerPreference: 'high-performance',
@@ -137,52 +157,53 @@ export class KrassmanEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(this.renderer.domElement);
 
-    // Procedural voxel texture atlas & AO chunked world
     this.atlas = createVoxelAtlas();
-    this.world = new VoxelWorld(
+    this.world = new InfiniteVoxelWorld(
       this.atlas.opaqueMaterial,
       this.atlas.transparentMaterial,
-      this.atlas.emissiveMaterial
+      this.atlas.emissiveMaterial,
+      {
+        onNaturalFurniture: (type, x, y, z, rotY) => {
+          if (this.furnitureRecords.length < 48) {
+            this.restoreFurniture({
+              id: `nf_${Math.floor(x)}_${Math.floor(z)}_${type}`,
+              type,
+              x,
+              y,
+              z,
+              rotY,
+            });
+          }
+        },
+        onNaturalVaultDoor: (x, y, z, rotY) => {
+          if (this.vaultDoors.length < 16) {
+            this.restoreVaultDoor({
+              id: `nvd_${Math.floor(x)}_${Math.floor(z)}`,
+              x,
+              y,
+              z,
+              rotY,
+              open: false,
+            });
+          }
+        },
+        onNaturalNpc: (type, x, y, z) => {
+          if (this.npcs.length < 24) {
+            this.spawnNpcInternal(type, new THREE.Vector3(x, y, z));
+          }
+        },
+      }
     );
     this.scene.add(this.world.group);
 
-    // Wireframe block selector
     const boxGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.015, 1.015, 1.015));
-    this.highlightBox = new THREE.LineSegments(
-      boxGeo,
-      new THREE.LineBasicMaterial({ color: 0xffffff })
-    );
+    this.highlightBox = new THREE.LineSegments(boxGeo, new THREE.LineBasicMaterial({ color: 0xffffff }));
     this.highlightBox.visible = false;
     this.scene.add(this.highlightBox);
 
-    // Pooled lightweight rain particle system (zero allocations per frame)
-    const rainCount = 300;
-    this.rainPositions = new Float32Array(rainCount * 3);
-    for (let i = 0; i < rainCount; i++) {
-      this.rainPositions[i * 3] = (Math.random() - 0.5) * 34;
-      this.rainPositions[i * 3 + 1] = Math.random() * 18;
-      this.rainPositions[i * 3 + 2] = (Math.random() - 0.5) * 34;
-    }
-    const rainGeo = new THREE.BufferGeometry();
-    rainGeo.setAttribute('position', new THREE.BufferAttribute(this.rainPositions, 3));
-    const rainMat = new THREE.PointsMaterial({
-      color: 0xbae6fd,
-      size: 0.16,
-      transparent: true,
-      opacity: 0.72,
-    });
-    this.rainPoints = new THREE.Points(rainGeo, rainMat);
-    this.rainPoints.visible = false;
-    this.scene.add(this.rainPoints);
-
-    // Nuclear & TNT system
     this.nukes = new NukeSystem(this.scene, this.world, (msg) => this.callbacks.onToast(msg));
 
     this.updateAtmosphere();
-    if (!this.loadSavedGame()) {
-      this.placeOnGroundSpawn();
-    }
-
     window.addEventListener('resize', this.handleResize);
     this.startLoop();
   }
@@ -196,40 +217,68 @@ export class KrassmanEngine {
     this.renderer.setSize(w, h);
   };
 
-  private placeOnGroundSpawn() {
-    const sy = this.world.getSurfaceY(28, 32);
-    this.playerPos.set(28.5, sy, 32.5);
-    this.playerVel.set(0, 0, 0);
-    this.yaw = -Math.PI / 2;
-    this.pitch = -0.08;
-    this.flying = false;
-    this.isGrounded = true;
+  public hasSavedGame(): boolean {
+    try {
+      return !!localStorage.getItem(SAVE_KEY);
+    } catch {
+      return false;
+    }
   }
 
-  public createFreshWorld() {
-    this.clearDynamicEntities();
-    this.nukes.clearAll();
-    this.world.resetTerrain();
-    this.daysPlayed = 1;
-    this.timeOfDay = 0.22;
-    this.rainEnabled = false;
-    this.rainPoints.visible = false;
-    this.placeOnGroundSpawn();
-    this.updateAtmosphere();
-    this.saveProgress();
-    this.callbacks.onToast('🌍 Nuevo mundo creativo listo');
+  public applySettings(s: Partial<GameSettings>) {
+    this.settings = { ...this.settings, ...s };
+    sfx.volume = this.settings.volume;
+    if (this.settings.mode === 'supervivencia') {
+      this.flying = false;
+    }
     this.emitSnapshot();
   }
 
-  public loadSavedGame(): boolean {
+  public startNewWorld(settings: GameSettings) {
+    this.applySettings(settings);
+    this.clearDynamicEntities();
+    this.nukes.clearAll();
+    this.activeEffects.clear();
+    this.world.reset(Math.floor(Math.random() * 900000) + 100000);
+    this.world.ensureSpawnChunks(0, 0, Math.min(3, this.settings.renderDistance));
+
+    const sy = this.world.getSurfaceY(0, 0);
+    this.playerPos.set(0.5, sy, 0.5);
+    this.playerVel.set(0, 0, 0);
+    this.yaw = -Math.PI / 2;
+    this.pitch = -0.06;
+    this.flying = false;
+    this.isGrounded = true;
+    this.health = 100;
+    this.hunger = 100;
+    this.daysPlayed = 1;
+    this.timeOfDay = 0.24;
+
+    // Spawn 1 Villager & 1 Modern Military right ahead in view so the world feels alive immediately!
+    const vY = this.world.getSurfaceY(6, -2);
+    const mY = this.world.getSurfaceY(7, 2);
+    this.spawnNpcInternal('aldeano_herrero', new THREE.Vector3(6.5, vY, -2.5));
+    this.spawnNpcInternal('militar_moderno', new THREE.Vector3(7.5, mY, 2.5));
+
+    this.paused = false;
+    this.updateAtmosphere();
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public loadSavedGame(overrideSettings?: Partial<GameSettings>): boolean {
     try {
       const raw = localStorage.getItem(SAVE_KEY);
       if (!raw) return false;
-      const data = JSON.parse(raw) as SaveDataV2;
-      if (data.version !== 2) return false;
+      const data = JSON.parse(raw) as SaveData101;
+      if (data.version !== '1.0.1') return false;
 
       this.clearDynamicEntities();
-      this.world.resetTerrain();
+      this.nukes.clearAll();
+      this.activeEffects.clear();
+
+      this.applySettings({ ...data.settings, ...overrideSettings });
+      this.world.reset(data.seed || 1012026);
 
       if (Array.isArray(data.customBlocks)) {
         this.customBlocks = data.customBlocks;
@@ -239,37 +288,40 @@ export class KrassmanEngine {
         }
       }
 
+      if (data.playerPos) {
+        this.playerPos.set(data.playerPos.x, data.playerPos.y, data.playerPos.z);
+        this.yaw = data.playerPos.yaw;
+        this.pitch = data.playerPos.pitch;
+        this.flying = !!data.playerPos.flying && this.settings.mode === 'creativo';
+      }
+
+      this.world.ensureSpawnChunks(this.playerPos.x, this.playerPos.z, Math.min(3, this.settings.renderDistance));
       if (Array.isArray(data.modifiedBlocks)) {
         this.world.applySavedModifications(data.modifiedBlocks);
       }
 
       this.daysPlayed = data.daysPlayed || 1;
-      this.timeOfDay = typeof data.timeOfDay === 'number' ? data.timeOfDay : 0.22;
-      this.rainEnabled = !!data.rainEnabled;
-      this.rainPoints.visible = this.rainEnabled;
-      if (Array.isArray(data.hotbar) && data.hotbar.length === 9) {
-        this.hotbar = data.hotbar;
-      }
+      this.timeOfDay = typeof data.timeOfDay === 'number' ? data.timeOfDay : 0.24;
+      this.health = data.health ?? 100;
+      this.hunger = data.hunger ?? 100;
+      if (Array.isArray(data.hotbar) && data.hotbar.length === 9) this.hotbar = data.hotbar;
       this.activeSlot = Math.max(0, Math.min(8, data.activeSlot || 0));
       if (data.armor) this.armor = data.armor;
-      if (Array.isArray(data.completedChallenges)) this.completedChallenges = data.completedChallenges;
-
-      if (data.playerPos) {
-        this.playerPos.set(data.playerPos.x, data.playerPos.y, data.playerPos.z);
-        this.yaw = data.playerPos.yaw;
-        this.pitch = data.playerPos.pitch;
-        this.flying = !!data.playerPos.flying;
-      }
 
       if (Array.isArray(data.furniture)) {
         for (const f of data.furniture) this.restoreFurniture(f);
+      }
+      if (Array.isArray(data.vaultDoors)) {
+        for (const vd of data.vaultDoors) this.restoreVaultDoor(vd);
       }
       if (Array.isArray(data.npcs)) {
         for (const n of data.npcs) this.spawnNpcInternal(n.type, new THREE.Vector3(n.x, n.y, n.z), n.id);
       }
 
+      this.paused = false;
       this.updateAtmosphere();
       this.emitSnapshot();
+      this.callbacks.onToast('💾 Mundo cargado');
       return true;
     } catch {
       return false;
@@ -278,12 +330,15 @@ export class KrassmanEngine {
 
   public saveProgress() {
     try {
-      const save: SaveDataV2 = {
-        version: 2,
+      const save: SaveData101 = {
+        version: '1.0.1',
         timestamp: Date.now(),
+        seed: this.world.seed,
+        settings: { ...this.settings },
         daysPlayed: this.daysPlayed,
         timeOfDay: this.timeOfDay,
-        rainEnabled: this.rainEnabled,
+        health: Math.round(this.health),
+        hunger: Math.round(this.hunger),
         playerPos: {
           x: this.playerPos.x,
           y: this.playerPos.y,
@@ -296,9 +351,9 @@ export class KrassmanEngine {
         activeSlot: this.activeSlot,
         armor: this.armor,
         customBlocks: this.customBlocks,
-        completedChallenges: this.completedChallenges,
         modifiedBlocks: this.world.exportModifications(),
         furniture: this.furnitureRecords,
+        vaultDoors: this.vaultDoors.map((d) => d.record),
         npcs: this.npcs.map((n) => ({
           id: n.id,
           type: n.type,
@@ -309,29 +364,20 @@ export class KrassmanEngine {
       };
       localStorage.setItem(SAVE_KEY, JSON.stringify(save));
     } catch {
-      // Ignore storage quota issues
+      // Ignore storage quota errors
     }
   }
 
   private clearDynamicEntities() {
-    for (const m of this.furnitureMeshes.values()) {
-      this.scene.remove(m);
-      disposeObject3D(m);
-    }
+    for (const m of this.furnitureMeshes.values()) { this.scene.remove(m); disposeObject3D(m); }
     this.furnitureMeshes.clear();
     this.furnitureRecords = [];
-
-    for (const v of this.vehicles) {
-      this.scene.remove(v.mesh);
-      disposeObject3D(v.mesh);
-    }
+    for (const d of this.vaultDoors) { this.scene.remove(d.group); disposeObject3D(d.group); }
+    this.vaultDoors = [];
+    for (const v of this.vehicles) { this.scene.remove(v.mesh); disposeObject3D(v.mesh); }
     this.vehicles = [];
     this.activeVehicle = null;
-
-    for (const n of this.npcs) {
-      this.scene.remove(n.mesh);
-      disposeObject3D(n.mesh);
-    }
+    for (const n of this.npcs) { this.scene.remove(n.mesh); disposeObject3D(n.mesh); }
     this.npcs = [];
   }
 
@@ -352,6 +398,11 @@ export class KrassmanEngine {
     this.emitSnapshot();
   }
 
+  public hasAntiRadiationArmor(): boolean {
+    const pieces = [this.armor.casco, this.armor.pechera, this.armor.pantalon, this.armor.botas];
+    return pieces.filter((p) => p === 'plomo').length >= 2;
+  }
+
   public saveCustomBlock(name: string, pixels: string[], slotIndex?: number): CustomBlockDef {
     const slot =
       slotIndex !== undefined
@@ -363,8 +414,8 @@ export class KrassmanEngine {
     const cleanName = name.trim() || `Mi Bloque ${slot + 1}`;
     const def: CustomBlockDef = { slot, blockId, name: cleanName, pixels: pixels.slice(0, 256) };
 
-    const existingIdx = this.customBlocks.findIndex((b) => b.slot === slot);
-    if (existingIdx >= 0) this.customBlocks[existingIdx] = def;
+    const idx = this.customBlocks.findIndex((b) => b.slot === slot);
+    if (idx >= 0) this.customBlocks[idx] = def;
     else this.customBlocks.push(def);
 
     BLOCK_CATALOG[blockId].name = cleanName;
@@ -377,49 +428,29 @@ export class KrassmanEngine {
       blockId,
     });
     this.saveProgress();
-    this.callbacks.onToast(`🎨 ¡Bloque "${cleanName}" guardado!`);
+    this.callbacks.onToast(`🎨 ¡Bloque "${cleanName}" creado y equipado!`);
     return def;
   }
 
-  public toggleChallenge(id: string) {
-    const idx = this.completedChallenges.indexOf(id);
-    if (idx >= 0) {
-      this.completedChallenges.splice(idx, 1);
+  public applyStatusEffect(id: StatusEffectId, duration: number) {
+    if (id === 'radiacion' && this.hasAntiRadiationArmor()) return;
+    const existing = this.activeEffects.get(id);
+    if (existing) {
+      existing.remaining = Math.max(existing.remaining, duration);
+      existing.duration = Math.max(existing.duration, duration);
     } else {
-      this.completedChallenges.push(id);
-      sfx.playStar();
+      this.activeEffects.set(id, { id, remaining: duration, duration });
     }
-    this.saveProgress();
-    this.emitSnapshot();
-  }
-
-  public setRainEnabled(enabled: boolean) {
-    this.rainEnabled = enabled;
-    this.rainPoints.visible = enabled;
-    this.saveProgress();
-    this.emitSnapshot();
-  }
-
-  public setTimePreset(time: number, label: string) {
-    this.timeOfDay = time;
-    this.updateAtmosphere();
-    this.saveProgress();
-    this.callbacks.onToast(`☀️ Hora cambiada a ${label}`);
-    this.emitSnapshot();
-  }
-
-  public toggleFlight() {
-    this.flying = !this.flying;
-    this.playerVel.y = 0;
-    this.callbacks.onToast(this.flying ? '🪽 Modo Vuelo Creativo activado' : '👟 Modo Caminar activado');
-    this.emitSnapshot();
   }
 
   public handleUpButtonTap() {
     const now = performance.now();
-    if (!this.activeVehicle && now - this.lastUpTapTime < 280) {
-      this.toggleFlight();
+    if (!this.activeVehicle && this.settings.mode === 'creativo' && now - this.lastUpTapTime < 280) {
+      this.flying = !this.flying;
+      this.playerVel.y = 0;
+      this.callbacks.onToast(this.flying ? '🪽 Modo Vuelo activado' : '👟 Modo Caminar');
       this.lastUpTapTime = 0;
+      this.emitSnapshot();
     } else {
       this.lastUpTapTime = now;
     }
@@ -432,45 +463,80 @@ export class KrassmanEngine {
 
   private getLookDirection(): THREE.Vector3 {
     const dir = new THREE.Vector3(0, 0, -1);
-    const euler = new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ');
-    dir.applyEuler(euler).normalize();
+    dir.applyEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ')).normalize();
     return dir;
   }
 
-  /**
-   * Primary use/place action: interacts with doors/beds/lamps first, or places active hotbar item.
-   */
   public performUseOrPlace() {
     if (this.paused || this.activeVehicle) return;
     sfx.unlock();
 
     const eye = this.playerPos.clone().add(new THREE.Vector3(0, 1.55, 0));
     const dir = this.getLookDirection();
+
+    // 1. Check interactive Vault Gear Door first!
+    for (const vd of this.vaultDoors) {
+      const doorCenter = new THREE.Vector3(vd.record.x, vd.record.y + 1.5, vd.record.z);
+      const toDoor = doorCenter.clone().sub(eye);
+      if (toDoor.length() < 6.0 && toDoor.normalize().dot(dir) > 0.86) {
+        vd.record.open = !vd.record.open;
+        sfx.playVaultDoor();
+        this.callbacks.onToast(vd.record.open ? '⚙️ Puerta de Refugio abriéndose...' : '⚙️ Puerta de Refugio cerrándose...');
+        return;
+      }
+    }
+
     const hit = this.world.raycast(eye, dir, 8.5);
 
-    // 1. Check nearby interactive furniture (bed or lamp) along look ray
-    const interactedFurniture = this.tryInteractFurniture(eye, dir);
-    if (interactedFurniture) return;
-
-    // 2. Check interactive door block
+    // 2. Check interactive wooden Door block
     if (hit && (hit.blockId === BlockId.DoorClosed || hit.blockId === BlockId.DoorOpen)) {
       const next = hit.blockId === BlockId.DoorClosed ? BlockId.DoorOpen : BlockId.DoorClosed;
       this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, next);
-      sfx.playDoor();
+      sfx.playButton();
       return;
     }
 
     const item = this.hotbar[this.activeSlot];
     if (!item) return;
 
+    // 3. Tools (Beber Jugo de Manzana, Espada, Pico)
+    if (item.kind === 'tool') {
+      const toolId = item.id as ToolId;
+      if (toolId === 'beber_jugo') {
+        this.hunger = Math.min(100, this.hunger + 35);
+        this.health = Math.min(100, this.health + 25);
+        this.activeEffects.delete('hambre');
+        sfx.playDrink();
+        this.callbacks.onToast('🧃 ¡Bebiste Jugo de Manzana! (+Hambre +Vida)');
+        this.emitSnapshot();
+        return;
+      }
+      if (toolId === 'pico_hierro') {
+        this.performBreak();
+        return;
+      }
+      if (toolId === 'espada_acero') {
+        // Attack nearest hostile NPC in front
+        for (const n of this.npcs) {
+          if (n.meta.role === 'hostil' && n.position.distanceTo(this.playerPos) < 4.5) {
+            n.hp -= 45;
+            sfx.playBreak();
+            this.callbacks.onToast('🗡️ ¡Golpe con Espada!');
+            return;
+          }
+        }
+        sfx.playButton();
+        return;
+      }
+    }
+
+    // 4. Nuclear Weapons
     if (item.kind === 'nuke') {
       const meta = NUKE_CATALOG[item.id as NukeId];
       if (!meta) return;
-      if (meta.id === 'nuke_missile') {
+      if (meta.id === 'misil_nuclear') {
         const start = this.playerPos.clone().add(new THREE.Vector3(0, 2.2, 0));
-        const target = hit
-          ? hit.blockPos.clone().addScalar(0.5)
-          : this.playerPos.clone().addScaledVector(dir, 28);
+        const target = hit ? hit.blockPos.clone().addScalar(0.5) : this.playerPos.clone().addScaledVector(dir, 26);
         target.y = this.world.getSurfaceY(target.x, target.z);
         this.nukes.launchMissile(start, target, meta);
       } else {
@@ -486,46 +552,94 @@ export class KrassmanEngine {
       return;
     }
 
+    // 5. Vehicles
     if (item.kind === 'vehicle') {
       this.spawnVehicle(item.id as VehicleId, hit ? hit.placePos : null);
       return;
     }
 
+    // 6. Characters (Villagers & Modern Military)
     if (item.kind === 'npc') {
       const pos = hit
         ? new THREE.Vector3(hit.placePos.x + 0.5, hit.placePos.y, hit.placePos.z + 0.5)
-        : this.playerPos.clone().addScaledVector(new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)), 3);
+        : this.playerPos.clone().addScaledVector(new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)), 3.5);
       pos.y = this.world.getSurfaceY(pos.x, pos.z);
       this.spawnNpcInternal(item.id as NpcId, pos);
       sfx.playBuild();
-      this.callbacks.onToast(`${NPC_CATALOG[item.id as NpcId].icon} ${NPC_CATALOG[item.id as NpcId].name} creado`);
+      this.callbacks.onToast(`${NPC_CATALOG[item.id as NpcId].icon} ${NPC_CATALOG[item.id as NpcId].name} colocado`);
       return;
     }
 
-    if (!hit) return;
+    // 7. Full Buildings & Vault Shelters (1-tap!)
+    if (item.kind === 'structure') {
+      const sId = item.id as StructureId;
+      const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      const base = hit
+        ? hit.placePos
+        : this.playerPos.clone().addScaledVector(forward, 7);
+      const sy = this.world.getSurfaceY(base.x, base.z);
+      const res = stampStructure(sId, base.x, sy, base.z, (x, y, z, b) => {
+        this.world.setBlock(x, y, z, b, true, false);
+      });
+      this.world.flushDirtyChunks();
+      for (const f of res.furnitureToAdd) {
+        this.restoreFurniture({
+          id: `sf_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          type: f.type,
+          x: f.x,
+          y: f.y,
+          z: f.z,
+          rotY: f.rotY,
+        });
+      }
+      for (const vd of res.vaultDoorsToAdd) {
+        this.restoreVaultDoor({
+          id: `vd_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          x: vd.x,
+          y: vd.y,
+          z: vd.z,
+          rotY: vd.rotY,
+          open: false,
+        });
+      }
+      sfx.playBuild();
+      this.callbacks.onToast(`${STRUCTURE_CATALOG[sId].icon} ${STRUCTURE_CATALOG[sId].name} construido`);
+      return;
+    }
 
+    // 8. Furniture & Consoles
     if (item.kind === 'furniture') {
       const fId = item.id as FurnitureId;
-      const rec: PlacedFurnitureRecord = {
+      const pos = hit ? hit.placePos : this.playerPos.clone().addScaledVector(new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)), 3);
+      this.restoreFurniture({
         id: `f_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         type: fId,
-        x: hit.placePos.x + 0.5,
-        y: hit.placePos.y,
-        z: hit.placePos.z + 0.5,
+        x: Math.floor(pos.x) + 0.5,
+        y: Math.floor(pos.y),
+        z: Math.floor(pos.z) + 0.5,
         rotY: this.yaw,
-        lit: true,
-      };
-      this.restoreFurniture(rec);
+      });
       sfx.playBuild();
       this.callbacks.onToast(`${FURNITURE_CATALOG[fId].icon} ${FURNITURE_CATALOG[fId].name} colocado`);
       return;
     }
 
+    // 9. Blocks & 5 Liquids (including Gasoline refueling nearby vehicle!)
     if (item.kind === 'block' && item.blockId) {
+      if (item.blockId === BlockId.Gasoline) {
+        const nearV = this.findNearestVehicle(5.5);
+        if (nearV) {
+          nearV.fuel = 100;
+          sfx.playDrink();
+          this.callbacks.onToast(`⛽ ¡${nearV.meta.name} recargado al 100% de Gasolina!`);
+          return;
+        }
+      }
+      if (!hit) return;
       const p = hit.placePos;
-      const distPlayer = Math.hypot(p.x + 0.5 - this.playerPos.x, p.z + 0.5 - this.playerPos.z);
       if (
-        distPlayer < 0.72 &&
+        !BLOCK_CATALOG[item.blockId]?.liquid &&
+        Math.hypot(p.x + 0.5 - this.playerPos.x, p.z + 0.5 - this.playerPos.z) < 0.72 &&
         p.y >= Math.floor(this.playerPos.y) &&
         p.y <= Math.floor(this.playerPos.y + 1.6)
       ) {
@@ -533,40 +647,28 @@ export class KrassmanEngine {
       }
       this.world.setBlock(p.x, p.y, p.z, item.blockId);
       sfx.playBuild();
+
+      // If Lava placed next to Oil or Gasoline -> instant flammable blast!
+      if (item.blockId === BlockId.Lava || item.blockId === BlockId.Oil || item.blockId === BlockId.Gasoline) {
+        this.checkFlammableReaction(p.x, p.y, p.z);
+      }
     }
   }
 
-  private tryInteractFurniture(eye: THREE.Vector3, dir: THREE.Vector3): boolean {
-    for (const rec of this.furnitureRecords) {
-      if (rec.type !== 'cama' && rec.type !== 'lampara') continue;
-      const pos = new THREE.Vector3(rec.x, rec.y + 0.6, rec.z);
-      const toObj = pos.clone().sub(eye);
-      const dist = toObj.length();
-      if (dist > 4.5) continue;
-      if (toObj.normalize().dot(dir) > 0.92) {
-        if (rec.type === 'cama') {
-          if (this.isNight()) {
-            this.timeOfDay = 0.14;
-            this.daysPlayed++;
-            this.updateAtmosphere();
-            sfx.playStar();
-            this.callbacks.onToast(`🛏️ ¡Dormiste bien! Amaneció el Día ${this.daysPlayed}`);
-          } else {
-            this.callbacks.onToast('🛏️ Solo puedes dormir cuando llegue la noche');
-          }
-          return true;
-        }
-        if (rec.type === 'lampara') {
-          rec.lit = !rec.lit;
-          const mesh = this.furnitureMeshes.get(rec.id);
-          if (mesh) setLampLit(mesh, rec.lit);
-          sfx.playButton();
-          this.callbacks.onToast(rec.lit ? '💡 Lámpara encendida' : '💡 Lámpara apagada');
-          return true;
-        }
+  private checkFlammableReaction(x: number, y: number, z: number) {
+    let hasLava = false;
+    let hasFuel = false;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const b = this.world.getBlock(x + dx, y, z + dz);
+        if (b === BlockId.Lava) hasLava = true;
+        if (b === BlockId.Oil || b === BlockId.Gasoline) hasFuel = true;
       }
     }
-    return false;
+    if (hasLava && hasFuel) {
+      this.nukes.detonateAt(new THREE.Vector3(x + 0.5, y + 0.5, z + 0.5), NUKE_CATALOG.tnt);
+      this.callbacks.onToast('🔥 ¡Combustible inflamado!');
+    }
   }
 
   public performBreak() {
@@ -574,25 +676,6 @@ export class KrassmanEngine {
     sfx.unlock();
     const eye = this.playerPos.clone().add(new THREE.Vector3(0, 1.55, 0));
     const dir = this.getLookDirection();
-
-    // Check if aiming at a furniture piece to remove it
-    for (let i = this.furnitureRecords.length - 1; i >= 0; i--) {
-      const rec = this.furnitureRecords[i];
-      const pos = new THREE.Vector3(rec.x, rec.y + 0.5, rec.z);
-      const toObj = pos.clone().sub(eye);
-      if (toObj.length() < 4.5 && toObj.normalize().dot(dir) > 0.93) {
-        const mesh = this.furnitureMeshes.get(rec.id);
-        if (mesh) {
-          this.scene.remove(mesh);
-          disposeObject3D(mesh);
-          this.furnitureMeshes.delete(rec.id);
-        }
-        this.furnitureRecords.splice(i, 1);
-        sfx.playBreak();
-        return;
-      }
-    }
-
     const hit = this.world.raycast(eye, dir, 8.5);
     if (!hit) return;
 
@@ -600,12 +683,8 @@ export class KrassmanEngine {
       this.nukes.armBombAt(hit.blockPos, NUKE_CATALOG.tnt);
       return;
     }
-    if (hit.blockId === BlockId.SmallNuke) {
-      this.nukes.armBombAt(hit.blockPos, NUKE_CATALOG.nuke_small);
-      return;
-    }
-    if (hit.blockId === BlockId.MegaNuke) {
-      this.nukes.armBombAt(hit.blockPos, NUKE_CATALOG.nuke_mega);
+    if (hit.blockId === BlockId.NukeBomb) {
+      this.nukes.armBombAt(hit.blockPos, NUKE_CATALOG.bomba_nuclear);
       return;
     }
 
@@ -615,33 +694,12 @@ export class KrassmanEngine {
 
   private spawnVehicle(vId: VehicleId, placePos: THREE.Vector3 | null) {
     const meta = VEHICLE_CATALOG[vId];
-    let spawnPos: THREE.Vector3;
-
-    if (meta.domain === 'water') {
-      // Barco ONLY appears when player places it in water!
-      const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-      const checkPos = this.playerPos.clone().addScaledVector(forward, 3.5);
-      const targetInWater =
-        this.world.isWater(checkPos.x, WATER_LEVEL, checkPos.z) ||
-        this.world.isWater(this.playerPos.x, WATER_LEVEL, this.playerPos.z);
-
-      if (!targetInWater) {
-        this.callbacks.onToast('⛵ Acércate al agua o al océano para colocar el barco');
-        return;
-      }
-      const bx = this.world.isWater(checkPos.x, WATER_LEVEL, checkPos.z) ? checkPos.x : this.playerPos.x;
-      const bz = this.world.isWater(checkPos.x, WATER_LEVEL, checkPos.z) ? checkPos.z : this.playerPos.z;
-      spawnPos = new THREE.Vector3(bx, WATER_LEVEL + 0.35, bz);
-    } else if (placePos) {
-      spawnPos = new THREE.Vector3(placePos.x + 0.5, placePos.y + 0.1, placePos.z + 0.5);
-    } else {
-      const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-      const p = this.playerPos.clone().addScaledVector(forward, 4);
-      spawnPos = new THREE.Vector3(p.x, this.world.getSurfaceY(p.x, p.z) + 0.1, p.z);
-    }
+    const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    const p = placePos ? placePos.clone().add(new THREE.Vector3(0.5, 0.1, 0.5)) : this.playerPos.clone().addScaledVector(forward, 4);
+    p.y = this.world.getSurfaceY(p.x, p.z) + 0.1;
 
     const mesh = createVehicleMesh(vId);
-    mesh.position.copy(spawnPos);
+    mesh.position.copy(p);
     mesh.rotation.y = this.yaw;
     this.scene.add(mesh);
 
@@ -650,11 +708,11 @@ export class KrassmanEngine {
       type: vId,
       meta,
       mesh,
-      position: spawnPos,
+      position: p,
       yaw: this.yaw,
       speed: 0,
+      fuel: 100,
       nitroActive: false,
-      nitroEnergy: 100,
     };
     this.vehicles.push(v);
     this.activeVehicle = v;
@@ -667,19 +725,14 @@ export class KrassmanEngine {
     if (this.activeVehicle) {
       const v = this.activeVehicle;
       this.activeVehicle = null;
-      const exitX = Math.max(2, Math.min(WORLD_X - 2, v.position.x + 2));
-      const exitZ = Math.max(2, Math.min(WORLD_Z - 2, v.position.z));
-      this.playerPos.set(exitX, this.world.getSurfaceY(exitX, exitZ) + 0.2, exitZ);
+      this.playerPos.set(v.position.x + 2, this.world.getSurfaceY(v.position.x + 2, v.position.z) + 0.2, v.position.z);
       this.playerVel.set(0, 0, 0);
-      this.callbacks.onToast('Saliste del vehículo');
       this.emitSnapshot();
       return;
     }
-
     const near = this.findNearestVehicle(6.5);
     if (near) {
       this.activeVehicle = near;
-      this.callbacks.onToast(`${near.meta.icon} Conduciendo ${near.meta.name}`);
       this.emitSnapshot();
     }
   }
@@ -689,16 +742,14 @@ export class KrassmanEngine {
     let bestD = maxDist;
     for (const v of this.vehicles) {
       const d = v.position.distanceTo(this.playerPos);
-      if (d < bestD) {
-        bestD = d;
-        best = v;
-      }
+      if (d < bestD) { bestD = d; best = v; }
     }
     return best;
   }
 
   private restoreFurniture(rec: PlacedFurnitureRecord) {
-    const mesh = createFurnitureMesh(rec.type, rec.lit ?? true);
+    if (this.furnitureMeshes.has(rec.id)) return;
+    const mesh = createFurnitureMesh(rec.type);
     mesh.position.set(rec.x, rec.y, rec.z);
     mesh.rotation.y = rec.rotY;
     this.scene.add(mesh);
@@ -706,10 +757,19 @@ export class KrassmanEngine {
     this.furnitureRecords.push(rec);
   }
 
+  private restoreVaultDoor(rec: PlacedVaultDoorRecord) {
+    if (this.vaultDoors.some((d) => d.record.id === rec.id)) return;
+    const door = createVaultDoor(rec);
+    this.scene.add(door.group);
+    this.vaultDoors.push(door);
+  }
+
   private spawnNpcInternal(type: NpcId, pos: THREE.Vector3, id?: string) {
-    if (this.npcs.length >= 32) return;
-    const mesh = createNpcMesh(type);
-    mesh.position.copy(pos);
+    if (this.npcs.length >= 30) return;
+    const mesh = createUprightNpcMesh(type);
+    mesh.position.set(pos.x, pos.y, pos.z);
+    // CRITICAL: strictly vertical (+Y upright), ONLY yaw on Y axis!
+    mesh.rotation.set(0, 0, 0);
     this.scene.add(mesh);
     this.npcs.push({
       id: id || `npc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -718,7 +778,8 @@ export class KrassmanEngine {
       mesh,
       position: pos.clone(),
       targetPos: pos.clone(),
-      waitTimer: 1 + Math.random() * 2,
+      yaw: 0,
+      waitTimer: 1.5 + Math.random() * 2,
       hp: 100,
       attackCooldown: 0,
     });
@@ -729,30 +790,22 @@ export class KrassmanEngine {
   }
 
   private updateAtmosphere() {
-    // 0.0=dawn, 0.25=noon, 0.5=sunset, 0.75=midnight
     const sunAngle = this.timeOfDay * Math.PI * 2;
     const dayFactor = Math.max(0, Math.min(1, Math.sin(sunAngle) * 0.85 + 0.5));
-
-    const daySky = new THREE.Color(this.rainEnabled ? 0x64748b : 0x7dd3fc);
-    const nightSky = new THREE.Color(0x0f172a);
-    const sunsetSky = new THREE.Color(0xf97316);
-
-    const sky = nightSky.clone().lerp(daySky, dayFactor);
-    if (Math.abs(this.timeOfDay - 0.5) < 0.07 || Math.abs(this.timeOfDay - 0.02) < 0.05) {
-      sky.lerp(sunsetSky, 0.35);
-    }
-
+    const sky = new THREE.Color(0x0f172a).lerp(new THREE.Color(0x7dd3fc), dayFactor);
     this.scene.background = sky;
-    if (!this.scene.fog) {
-      this.scene.fog = new THREE.Fog(sky.getHex(), 42, 138);
-    } else {
-      (this.scene.fog as THREE.Fog).color.copy(sky);
+    const fogFar = Math.max(48, this.settings.renderDistance * 16 - 4);
+    if (!this.scene.fog) this.scene.fog = new THREE.Fog(sky.getHex(), fogFar * 0.45, fogFar);
+    else {
+      const f = this.scene.fog as THREE.Fog;
+      f.color.copy(sky);
+      f.near = fogFar * 0.45;
+      f.far = fogFar;
     }
 
-    // Subtle day/night brightness tint on terrain while keeping emissive lanterns bright!
-    const lightLevel = 0.42 + dayFactor * 0.58;
-    this.atlas.opaqueMaterial.color.setRGB(lightLevel, lightLevel, Math.min(1, lightLevel + 0.04));
-    this.atlas.transparentMaterial.color.setRGB(lightLevel, lightLevel, Math.min(1, lightLevel + 0.05));
+    const light = 0.42 + dayFactor * 0.58;
+    this.atlas.opaqueMaterial.color.setRGB(light, light, Math.min(1, light + 0.04));
+    this.atlas.transparentMaterial.color.setRGB(light, light, Math.min(1, light + 0.05));
     this.atlas.emissiveMaterial.color.setRGB(1, 1, 1);
   }
 
@@ -763,18 +816,19 @@ export class KrassmanEngine {
       const dt = Math.min(Math.max(rawDt, 0), 0.05);
 
       if (!this.paused) {
-        // Slow natural day/night cycle (~4 minutes per full day)
-        const prevTime = this.timeOfDay;
-        this.timeOfDay = (this.timeOfDay + dt / 240) % 1;
-        if (this.timeOfDay < prevTime) {
-          this.daysPlayed++;
-        }
+        const prevT = this.timeOfDay;
+        this.timeOfDay = (this.timeOfDay + dt / 260) % 1;
+        if (this.timeOfDay < prevT) this.daysPlayed++;
         this.updateAtmosphere();
 
+        // Stream infinite chunks around player (throttled to 2 chunks/frame for 60 FPS!)
+        this.world.updateAround(this.playerPos.x, this.playerPos.z, this.settings.renderDistance, 2);
+
         this.updatePlayerOrVehicle(dt);
+        this.updateStatusEffectsAndEnv(dt);
         this.updateNpcs(dt);
         this.nukes.update(dt);
-        if (this.rainEnabled) this.updateRain(dt);
+        for (const vd of this.vaultDoors) updateVaultDoor(vd, dt);
 
         this.saveTimer += dt;
         if (this.saveTimer >= 12) {
@@ -787,7 +841,7 @@ export class KrassmanEngine {
       this.renderer.render(this.scene, this.camera);
 
       this.hudTimer += dt;
-      if (this.hudTimer >= 0.12) {
+      if (this.hudTimer >= 0.14) {
         this.hudTimer = 0;
         this.emitSnapshot();
       }
@@ -795,19 +849,87 @@ export class KrassmanEngine {
     tick();
   }
 
-  private updateRain(dt: number) {
-    const posAttr = this.rainPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const arr = posAttr.array as Float32Array;
-    for (let i = 0; i < arr.length; i += 3) {
-      arr[i + 1] -= 22 * dt;
-      if (arr[i + 1] < -2) {
-        arr[i] = (Math.random() - 0.5) * 34;
-        arr[i + 1] = 16 + Math.random() * 4;
-        arr[i + 2] = (Math.random() - 0.5) * 34;
+  private updateStatusEffectsAndEnv(dt: number) {
+    // Decay active effects & apply survival damage
+    for (const [id, eff] of this.activeEffects.entries()) {
+      eff.remaining -= dt;
+      if (eff.remaining <= 0) {
+        this.activeEffects.delete(id);
+        continue;
+      }
+      if (this.settings.mode === 'supervivencia') {
+        const mult = this.settings.difficulty === 'dificil' ? 1.5 : this.settings.difficulty === 'facil' ? 0.6 : this.settings.difficulty === 'pacifico' ? 0 : 1;
+        if (id === 'radiacion') this.health -= 4.5 * mult * dt;
+        if (id === 'veneno') this.health -= 5.0 * mult * dt;
+        if (id === 'quemaduras') this.health -= 7.0 * mult * dt;
+        if (id === 'hambre' && this.hunger <= 5) this.health -= 2.5 * mult * dt;
       }
     }
-    posAttr.needsUpdate = true;
-    this.rainPoints.position.set(this.playerPos.x, this.playerPos.y, this.playerPos.z);
+
+    // Survival hunger drain & respawn on 0 HP
+    if (this.settings.mode === 'supervivencia') {
+      const moving = Math.abs(this.input.moveX) > 0.1 || Math.abs(this.input.moveZ) > 0.1;
+      if (moving) {
+        this.hunger = Math.max(0, this.hunger - (this.input.sprint ? 1.6 : 0.45) * dt);
+      }
+      if (this.hunger < 25) this.applyStatusEffect('hambre', 3);
+      if (this.health <= 0) {
+        this.health = 100;
+        this.hunger = 100;
+        this.activeEffects.clear();
+        const sy = this.world.getSurfaceY(0, 0);
+        this.playerPos.set(0.5, sy, 0.5);
+        this.callbacks.onToast('❤️ Reapareciste en el punto inicial');
+      }
+    }
+
+    // Periodic environmental hazard check (every 0.35s for zero CPU overhead)
+    this.envCheckTimer += dt;
+    if (this.envCheckTimer < 0.35) return;
+    this.envCheckTimer = 0;
+
+    // Liquid effects
+    if (this.inLiquid === BlockId.Water) {
+      this.activeEffects.delete('quemaduras');
+    } else if (this.inLiquid === BlockId.Lava) {
+      this.applyStatusEffect('quemaduras', 6);
+    }
+
+    // Ice / Cold tundra check
+    const underfoot = this.world.getBlock(this.playerPos.x, this.playerPos.y - 0.2, this.playerPos.z);
+    if (underfoot === BlockId.Ice || this.world.getBiomeAt(this.playerPos.x, this.playerPos.z) === 'tundra') {
+      this.applyStatusEffect('hielo', 4);
+    }
+
+    // Uranium / Nuclear radiation check
+    let radiated = false;
+    for (const z of this.nukes.radiationZones) {
+      if (this.playerPos.distanceTo(z.center) <= z.radius) {
+        radiated = true;
+        break;
+      }
+    }
+    if (!radiated) {
+      const px = Math.floor(this.playerPos.x);
+      const py = Math.floor(this.playerPos.y);
+      const pz = Math.floor(this.playerPos.z);
+      for (let dx = -2; dx <= 2 && !radiated; dx++) {
+        for (let dy = -1; dy <= 2 && !radiated; dy++) {
+          for (let dz = -2; dz <= 2 && !radiated; dz++) {
+            const b = this.world.getBlock(px + dx, py + dy, pz + dz);
+            if (b === BlockId.UraniumBlock || b === BlockId.UraniumOre) radiated = true;
+          }
+        }
+      }
+    }
+    if (radiated) {
+      if (this.hasAntiRadiationArmor()) {
+        this.activeEffects.delete('radiacion');
+      } else {
+        this.applyStatusEffect('radiacion', 5);
+        sfx.playGeigerClick();
+      }
+    }
   }
 
   private updatePlayerOrVehicle(dt: number) {
@@ -816,8 +938,11 @@ export class KrassmanEngine {
       return;
     }
 
-    const baseSpeed = this.input.sprint ? 11.4 : 6.8;
-    const speed = this.flying ? baseSpeed * 1.35 : this.inWater ? 5.2 : baseSpeed;
+    const oilSlow = this.inLiquid === BlockId.Oil ? 0.45 : 1;
+    const iceSlow = this.activeEffects.has('hielo') ? 0.72 : 1;
+    const baseSpeed = (this.input.sprint ? 11.2 : 6.8) * oilSlow * iceSlow;
+    const speed = this.flying ? baseSpeed * 1.4 : this.inLiquid ? Math.min(5.2, baseSpeed) : baseSpeed;
+
     const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     const move = new THREE.Vector3()
@@ -828,38 +953,26 @@ export class KrassmanEngine {
     const prevX = this.playerPos.x;
     const prevZ = this.playerPos.z;
 
-    this.inWater =
-      this.world.isWater(this.playerPos.x, this.playerPos.y + 0.25, this.playerPos.z) ||
-      this.world.isWater(this.playerPos.x, this.playerPos.y + 1.05, this.playerPos.z);
+    this.inLiquid =
+      this.world.isLiquid(this.playerPos.x, this.playerPos.y + 0.25, this.playerPos.z) ||
+      this.world.isLiquid(this.playerPos.x, this.playerPos.y + 1.05, this.playerPos.z);
 
-    if (this.inWater && !this.wasInWater) {
-      sfx.playSplash();
-    }
-    this.wasInWater = this.inWater;
+    if (this.inLiquid && !this.wasInLiquid) sfx.playSplash();
+    this.wasInLiquid = !!this.inLiquid;
 
-    // Horizontal movement with AUTO-STEP (1-block climb on land AND out of pools/shores!)
-    const tryMoveAxis = (axis: 'x' | 'z', delta: number) => {
+    // Horizontal movement with 1-block AUTO-STEP (works on land AND exiting water/pools!)
+    const tryAxis = (axis: 'x' | 'z', delta: number) => {
       if (Math.abs(delta) < 1e-6) return;
-      const nx =
-        axis === 'x'
-          ? Math.max(1.5, Math.min(WORLD_X - 1.5, this.playerPos.x + delta))
-          : this.playerPos.x;
-      const nz =
-        axis === 'z'
-          ? Math.max(1.5, Math.min(WORLD_Z - 1.5, this.playerPos.z + delta))
-          : this.playerPos.z;
-
+      const nx = axis === 'x' ? this.playerPos.x + delta : this.playerPos.x;
+      const nz = axis === 'z' ? this.playerPos.z + delta : this.playerPos.z;
       if (!this.collidesBodyAt(nx, this.playerPos.y, nz)) {
         this.playerPos.x = nx;
         this.playerPos.z = nz;
         return;
       }
-
-      // Auto-step up 1-block ledge (walking on land OR swimming out of a pool/shore!)
       const stepY = Math.floor(this.playerPos.y) + 1.01;
-      const canClimb = this.isGrounded || this.inWater || this.flying;
       if (
-        canClimb &&
+        (this.isGrounded || this.inLiquid || this.flying) &&
         stepY - this.playerPos.y <= 1.2 &&
         !this.collidesBodyAt(nx, stepY, nz) &&
         !this.collidesHeadAt(nx, stepY + 1.65, nz)
@@ -872,19 +985,17 @@ export class KrassmanEngine {
       }
     };
 
-    tryMoveAxis('x', move.x * speed * dt);
-    tryMoveAxis('z', move.z * speed * dt);
+    tryAxis('x', move.x * speed * dt);
+    tryAxis('z', move.z * speed * dt);
 
     const horizSpeed = dt > 0 ? Math.hypot(this.playerPos.x - prevX, this.playerPos.z - prevZ) / dt : 0;
-
-    // Vertical physics: Creative Flight / Swimming / Rock-steady Grounded
     const GROUND_EPS = 0.04;
     const floorTop = this.getFloorTopAt(this.playerPos.x, this.playerPos.y, this.playerPos.z, GROUND_EPS);
 
     if (this.flying) {
       this.isGrounded = false;
       const vy = (this.input.up ? 9.5 : 0) - (this.input.down ? 9.5 : 0);
-      const nextY = Math.max(1.5, Math.min(26.5, this.playerPos.y + vy * dt));
+      const nextY = Math.max(1.5, Math.min(34, this.playerPos.y + vy * dt));
       if (vy < 0 && this.hasFloorContact(this.playerPos.x, nextY, this.playerPos.z)) {
         this.playerPos.y = Math.floor(nextY) + 1;
         this.flying = false;
@@ -893,18 +1004,11 @@ export class KrassmanEngine {
         this.playerPos.y = nextY;
       }
       this.playerVel.y = 0;
-    } else if (this.inWater) {
-      // Smooth swimming + buoyancy + effortless exit when holding Up/Jump
+    } else if (this.inLiquid) {
       this.isGrounded = false;
-      if (this.input.up) {
-        this.playerVel.y = 5.4;
-      } else if (this.input.down) {
-        this.playerVel.y = -4.2;
-      } else {
-        // Gentle float near water surface
-        const surfaceTarget = WATER_LEVEL - 0.15;
-        this.playerVel.y = this.playerPos.y < surfaceTarget ? 1.8 : -1.2;
-      }
+      if (this.input.up) this.playerVel.y = 5.4;
+      else if (this.input.down) this.playerVel.y = -4.0;
+      else this.playerVel.y = this.playerPos.y < WATER_LEVEL - 0.15 ? 1.8 : -1.2;
       const nextY = this.playerPos.y + this.playerVel.y * dt;
       if (this.playerVel.y < 0 && this.hasFloorContact(this.playerPos.x, nextY, this.playerPos.z)) {
         this.playerPos.y = Math.floor(nextY) + 1;
@@ -912,12 +1016,7 @@ export class KrassmanEngine {
       } else {
         this.playerPos.y = Math.max(1.5, nextY);
       }
-    } else if (
-      floorTop !== null &&
-      this.playerVel.y <= 0 &&
-      Math.abs(this.playerPos.y - floorTop) <= GROUND_EPS + 0.02
-    ) {
-      // Firmly grounded: zero vertical velocity, exact floor snap, ZERO bounce
+    } else if (floorTop !== null && this.playerVel.y <= 0 && Math.abs(this.playerPos.y - floorTop) <= GROUND_EPS + 0.02) {
       this.playerPos.y = floorTop;
       this.playerVel.y = 0;
       this.isGrounded = true;
@@ -940,7 +1039,6 @@ export class KrassmanEngine {
       }
     }
 
-    // Smooth walk head-bobbing ONLY when moving on ground (> 0.05)
     if (this.isGrounded && !this.flying && horizSpeed > 0.05) {
       this.bobPhase += dt * (this.input.sprint ? 12.5 : 9.2);
       const targetBob = Math.sin(this.bobPhase) * 0.04;
@@ -954,43 +1052,35 @@ export class KrassmanEngine {
   private getFloorTopAt(x: number, y: number, z: number, eps: number): number | null {
     const r = 0.28;
     const blockY = Math.floor(y - eps);
-    for (const dx of [-r, r]) {
-      for (const dz of [-r, r]) {
+    for (const dx of [-r, r])
+      for (const dz of [-r, r])
         if (this.world.isSolid(x + dx, blockY, z + dz)) return blockY + 1;
-      }
-    }
     return null;
   }
 
   private hasFloorContact(x: number, y: number, z: number): boolean {
     const r = 0.28;
     const blockY = Math.floor(y);
-    for (const dx of [-r, r]) {
-      for (const dz of [-r, r]) {
+    for (const dx of [-r, r])
+      for (const dz of [-r, r])
         if (this.world.isSolid(x + dx, blockY, z + dz)) return true;
-      }
-    }
     return false;
   }
 
   private collidesBodyAt(x: number, y: number, z: number): boolean {
     const r = 0.28;
-    for (const dx of [-r, r]) {
-      for (const dz of [-r, r]) {
-        if (this.world.isSolid(x + dx, y + 0.15, z + dz)) return true;
-        if (this.world.isSolid(x + dx, y + 1.45, z + dz)) return true;
-      }
-    }
+    for (const dx of [-r, r])
+      for (const dz of [-r, r])
+        if (this.world.isSolid(x + dx, y + 0.15, z + dz) || this.world.isSolid(x + dx, y + 1.45, z + dz))
+          return true;
     return false;
   }
 
   private collidesHeadAt(x: number, y: number, z: number): boolean {
     const r = 0.28;
-    for (const dx of [-r, r]) {
-      for (const dz of [-r, r]) {
+    for (const dx of [-r, r])
+      for (const dz of [-r, r])
         if (this.world.isSolid(x + dx, y, z + dz)) return true;
-      }
-    }
     return false;
   }
 
@@ -998,35 +1088,28 @@ export class KrassmanEngine {
     v.yaw -= this.input.moveX * 2.15 * dt;
     this.yaw = v.yaw;
 
-    const throttle = -this.input.moveZ;
-    const nitroOn =
-      (this.input.nitro || this.input.sprint) &&
-      v.meta.hasNitro &&
-      v.nitroEnergy > 2 &&
-      Math.abs(throttle) > 0.1;
+    const needsFuel = this.settings.mode === 'supervivencia';
+    const hasFuel = !needsFuel || v.fuel > 0;
+    const throttle = hasFuel ? -this.input.moveZ : 0;
+    const nitroOn = (this.input.nitro || this.input.sprint) && v.meta.hasNitro && hasFuel && Math.abs(throttle) > 0.1;
 
     if (nitroOn && !v.nitroActive) sfx.playNitro();
     v.nitroActive = nitroOn;
-    if (nitroOn) v.nitroEnergy = Math.max(0, v.nitroEnergy - 30 * dt);
-    else v.nitroEnergy = Math.min(100, v.nitroEnergy + 15 * dt);
+    if (needsFuel && Math.abs(throttle) > 0.1) {
+      v.fuel = Math.max(0, v.fuel - (nitroOn ? 4.5 : 1.6) * dt);
+    }
 
     const maxSpd = v.meta.speed * (nitroOn ? v.meta.nitroMultiplier : 1);
     v.speed += (throttle * maxSpd - v.speed) * Math.min(1, dt * 4.5);
 
     const forward = new THREE.Vector3(-Math.sin(v.yaw), 0, -Math.cos(v.yaw));
-    const nx = Math.max(2, Math.min(WORLD_X - 2, v.position.x + forward.x * v.speed * dt));
-    const nz = Math.max(2, Math.min(WORLD_Z - 2, v.position.z + forward.z * v.speed * dt));
+    const nx = v.position.x + forward.x * v.speed * dt;
+    const nz = v.position.z + forward.z * v.speed * dt;
 
-    if (v.meta.domain === 'water') {
-      if (this.world.isWater(nx, WATER_LEVEL, nz)) {
-        v.position.x = nx;
-        v.position.z = nz;
-      }
-      v.position.y = WATER_LEVEL + 0.35 + Math.sin(performance.now() * 0.004) * 0.06;
-    } else if (v.meta.domain === 'land') {
+    if (v.meta.domain === 'land') {
       const sy = this.world.getSurfaceY(nx, nz);
-      const isWaterTile = this.world.isWater(nx, sy - 1, nz);
-      if (!isWaterTile && Math.abs(sy - v.position.y) <= 2.1) {
+      const liq = this.world.isLiquid(nx, sy - 1, nz);
+      if (!liq && Math.abs(sy - v.position.y) <= 2.2) {
         v.position.x = nx;
         v.position.z = nz;
         v.position.y += (sy - v.position.y) * Math.min(1, dt * 10);
@@ -1034,12 +1117,11 @@ export class KrassmanEngine {
         v.speed *= 0.45;
       }
     } else {
-      // Pilotable Airplane: takeoff, climb, descend, turn over the ocean!
       v.position.x = nx;
       v.position.z = nz;
       const climb = (this.input.up ? 1 : 0) - (this.input.down ? 1 : 0);
       const minY = this.world.getSurfaceY(nx, nz) + 0.5;
-      v.position.y = Math.max(minY, Math.min(26, v.position.y + climb * 9.5 * dt));
+      v.position.y = Math.max(minY, Math.min(34, v.position.y + climb * 9.5 * dt));
     }
 
     v.mesh.position.copy(v.position);
@@ -1055,6 +1137,11 @@ export class KrassmanEngine {
     }
   }
 
+  /**
+   * STRICTLY UPRIGHT NPC UPDATE:
+   * - Updates position to exact ground surfaceY
+   * - Rotates ONLY around Y axis: mesh.rotation.set(0, yaw, 0) (NEVER X or Z!)
+   */
   private updateNpcs(dt: number) {
     for (let i = this.npcs.length - 1; i >= 0; i--) {
       const n = this.npcs[i];
@@ -1066,63 +1153,74 @@ export class KrassmanEngine {
       }
       n.attackCooldown = Math.max(0, n.attackCooldown - dt);
 
-      // Warriors ONLY fight opposing warriors if the player spawned both!
-      if (n.meta.role !== 'aldeano') {
-        const enemyRole = n.meta.role === 'guerrero_aliado' ? 'guerrero_enemigo' : 'guerrero_aliado';
-        let nearest: LiveNpc | null = null;
-        let bestD = 18;
-        for (const other of this.npcs) {
-          if (other.meta.role !== enemyRole || other.hp <= 0) continue;
-          const d = other.position.distanceTo(n.position);
-          if (d < bestD) {
-            bestD = d;
-            nearest = other;
-          }
-        }
-        if (nearest) {
-          if (bestD <= 2.2) {
-            n.mesh.lookAt(nearest.position.x, n.position.y, nearest.position.z);
+      // Military defends against Hostile Mutants
+      if (n.meta.role === 'militar') {
+        const hostile = this.npcs.find(
+          (o) => o.meta.role === 'hostil' && o.hp > 0 && o.position.distanceTo(n.position) < 20
+        );
+        if (hostile) {
+          const d = hostile.position.distanceTo(n.position);
+          if (d <= 6.5) {
+            n.yaw = Math.atan2(hostile.position.x - n.position.x, hostile.position.z - n.position.z);
+            n.mesh.rotation.set(0, n.yaw, 0);
             if (n.attackCooldown <= 0) {
-              n.attackCooldown = 0.85;
-              nearest.hp -= 22;
+              n.attackCooldown = 0.7;
+              hostile.hp -= 28;
             }
           } else {
-            this.walkNpcToward(n, nearest.position, 3.6, dt);
+            this.walkUprightNpcToward(n, hostile.position, 3.6, dt);
           }
           continue;
         }
       }
 
-      // Peaceful villagers (and idle warriors) stroll gently and explore buildings!
+      // Hostile inflicts Veneno on player in Survival (non-Peaceful)
+      if (n.meta.role === 'hostil' && this.settings.difficulty !== 'pacifico') {
+        const dp = n.position.distanceTo(this.playerPos);
+        if (dp < 14) {
+          if (dp < 2.2) {
+            if (n.attackCooldown <= 0) {
+              n.attackCooldown = 1.4;
+              this.applyStatusEffect('veneno', 5);
+            }
+          } else {
+            this.walkUprightNpcToward(n, this.playerPos, 2.8, dt);
+          }
+          continue;
+        }
+      }
+
+      // Gentle stroll / patrol
       n.waitTimer -= dt;
       const distGoal = Math.hypot(n.targetPos.x - n.position.x, n.targetPos.z - n.position.z);
       if (distGoal < 0.7 || n.waitTimer <= 0) {
         n.waitTimer = 3.5 + Math.random() * 4;
-        const rx = Math.max(4, Math.min(46, n.position.x + (Math.random() - 0.5) * 12));
-        const rz = Math.max(4, Math.min(WORLD_Z - 4, n.position.z + (Math.random() - 0.5) * 12));
+        const rx = n.position.x + (Math.random() - 0.5) * 10;
+        const rz = n.position.z + (Math.random() - 0.5) * 10;
         n.targetPos.set(rx, this.world.getSurfaceY(rx, rz), rz);
       } else {
-        this.walkNpcToward(n, n.targetPos, 1.85, dt);
+        this.walkUprightNpcToward(n, n.targetPos, n.meta.role === 'militar' ? 2.4 : 1.7, dt);
       }
     }
   }
 
-  private walkNpcToward(n: LiveNpc, goal: THREE.Vector3, speed: number, dt: number) {
+  private walkUprightNpcToward(n: LiveNpc, goal: THREE.Vector3, speed: number, dt: number) {
     const dx = goal.x - n.position.x;
     const dz = goal.z - n.position.z;
     const len = Math.hypot(dx, dz);
-    if (len < 0.1) return;
-    const nx = Math.max(2, Math.min(WORLD_X - 2, n.position.x + (dx / len) * speed * dt));
-    const nz = Math.max(2, Math.min(WORLD_Z - 2, n.position.z + (dz / len) * speed * dt));
+    if (len < 0.08) return;
+    const nx = n.position.x + (dx / len) * speed * dt;
+    const nz = n.position.z + (dz / len) * speed * dt;
     const sy = this.world.getSurfaceY(nx, nz);
-    // Villagers avoid walking into deep ocean
-    if (this.world.isWater(nx, sy - 1, nz)) {
+    if (this.world.isLiquid(nx, sy - 1, nz)) {
       n.waitTimer = 0;
       return;
     }
     n.position.set(nx, sy, nz);
-    n.mesh.position.copy(n.position);
-    n.mesh.lookAt(goal.x, n.position.y, goal.z);
+    n.yaw = Math.atan2(dx, dz);
+    n.mesh.position.set(nx, sy, nz);
+    // GUARANTEE: strictly upright on +Y (rotation.x = 0, rotation.z = 0)
+    n.mesh.rotation.set(0, n.yaw, 0);
   }
 
   private updateCameraAndHighlight() {
@@ -1137,7 +1235,7 @@ export class KrassmanEngine {
       return;
     }
 
-    const crouchOffset = this.input.down && !this.flying && !this.inWater ? -0.32 : 0;
+    const crouchOffset = this.input.down && !this.flying && !this.inLiquid ? -0.32 : 0;
     this.camera.position.set(
       this.playerPos.x,
       this.playerPos.y + 1.55 + crouchOffset + this.bobOffset,
@@ -1163,20 +1261,22 @@ export class KrassmanEngine {
         y: Math.floor(this.playerPos.y),
         z: Math.floor(this.playerPos.z),
       },
+      biome: this.world.getBiomeAt(this.playerPos.x, this.playerPos.z),
+      loadedChunks: this.world.getLoadedChunkCount(),
       daysPlayed: this.daysPlayed,
-      timeOfDay: this.timeOfDay,
       isNight: this.isNight(),
-      rainEnabled: this.rainEnabled,
+      settings: { ...this.settings },
+      health: Math.round(this.health),
+      hunger: Math.round(this.hunger),
       flying: this.flying,
-      inWater: this.inWater,
-      sprinting: this.input.sprint,
+      inLiquid: this.inLiquid,
+      activeEffects: Array.from(this.activeEffects.values()).map((e) => ({ ...e })),
       hotbar: this.hotbar,
       activeSlot: this.activeSlot,
       activeVehicle: this.activeVehicle,
       nearVehicle: this.activeVehicle ? null : this.findNearestVehicle(6.5),
       screenFlashAlpha: this.nukes.screenFlashAlpha,
       armor: { ...this.armor },
-      completedChallenges: [...this.completedChallenges],
     });
   }
 

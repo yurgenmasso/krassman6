@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BlockId, NukeId } from '../types';
-import { VoxelWorld } from '../engine/voxelWorld';
+import { InfiniteVoxelWorld } from '../world/infiniteWorld';
 import { sfx } from '../audio/sfx';
 
 export interface NukeMeta {
@@ -17,46 +17,42 @@ export interface NukeMeta {
 export const NUKE_CATALOG: Record<NukeId, NukeMeta> = {
   tnt: {
     id: 'tnt',
-    name: 'TNT Clásica',
+    name: 'TNT',
     icon: '🧨',
     radius: 3.8,
     countdown: 2.0,
     isNuclear: false,
     blockId: BlockId.TNT,
-    hint: 'Explosión clásica con cuenta regresiva de 2s',
+    hint: 'Explosión clásica (hace detonar petróleo y gasolina)',
   },
-  nuke_small: {
-    id: 'nuke_small',
-    name: 'Nuke Pequeña',
+  bomba_nuclear: {
+    id: 'bomba_nuclear',
+    name: 'Bomba Nuclear',
     icon: '☢️',
-    radius: 6.5,
+    radius: 8.5,
     countdown: 3.0,
     isNuclear: true,
-    blockId: BlockId.SmallNuke,
-    hint: 'Bomba nuclear compacta con nube de hongo 3D',
+    blockId: BlockId.NukeBomb,
+    hint: 'Nube de hongo 3D, cráter y zona temporal de Radiación',
   },
-  nuke_mega: {
-    id: 'nuke_mega',
-    name: 'Megabomba Nuclear',
-    icon: '💥',
-    radius: 9.8,
-    countdown: 3.5,
-    isNuclear: true,
-    blockId: BlockId.MegaNuke,
-    hint: 'Cráter gigante y onda expansiva sin lag',
-  },
-  nuke_missile: {
-    id: 'nuke_missile',
+  misil_nuclear: {
+    id: 'misil_nuclear',
     name: 'Misil Nuclear',
     icon: '🚀',
-    radius: 8.5,
+    radius: 9.2,
     countdown: 0,
     isNuclear: true,
-    hint: 'Se lanza en arco hacia donde apuntas',
+    hint: 'Misil lanzable con arco balístico y zona radiactiva',
   },
 };
 
 export const NUKE_LIST: NukeMeta[] = Object.values(NUKE_CATALOG);
+
+export interface RadiationZone {
+  center: THREE.Vector3;
+  radius: number;
+  remaining: number;
+}
 
 interface ArmedBomb {
   pos: THREE.Vector3;
@@ -84,7 +80,7 @@ interface MushroomCloud {
   isNuclear: boolean;
 }
 
-function disposeObject(obj: THREE.Object3D) {
+function disposeObj(obj: THREE.Object3D) {
   obj.traverse((child) => {
     const mesh = child as THREE.Mesh;
     if (mesh.geometry) mesh.geometry.dispose();
@@ -99,11 +95,12 @@ export class NukeSystem {
   private armed: ArmedBomb[] = [];
   private missiles: ActiveMissile[] = [];
   private clouds: MushroomCloud[] = [];
+  public radiationZones: RadiationZone[] = [];
   public screenFlashAlpha = 0;
 
   constructor(
     private scene: THREE.Scene,
-    private world: VoxelWorld,
+    private world: InfiniteVoxelWorld,
     private onNotify?: (msg: string) => void
   ) {}
 
@@ -117,7 +114,6 @@ export class NukeSystem {
     );
     indicator.position.set(blockPos.x + 0.5, blockPos.y + 0.5, blockPos.z + 0.5);
     this.scene.add(indicator);
-
     sfx.playCountdownBeep(false);
     this.onNotify?.(`${meta.icon} ${meta.name} armada (${meta.countdown.toFixed(0)}s)...`);
     this.armed.push({
@@ -165,14 +161,30 @@ export class NukeSystem {
 
   public detonateAt(center: THREE.Vector3, meta: NukeMeta) {
     sfx.playNukeExplosion(meta.isNuclear);
-    this.screenFlashAlpha = meta.isNuclear ? 0.8 : 0.25;
+    this.screenFlashAlpha = meta.isNuclear ? 0.8 : 0.28;
 
-    // Fast batched voxel crater carve (zero freeze on Android)
-    this.world.carveCrater(center.x, center.y, center.z, meta.radius);
+    // Check if Oil or Gasoline is nearby -> boosts explosion radius!
+    let extraRadius = 0;
+    for (let dx = -3; dx <= 3; dx += 2) {
+      for (let dz = -3; dz <= 3; dz += 2) {
+        const b = this.world.getBlock(center.x + dx, center.y, center.z + dz);
+        if (b === BlockId.Oil || b === BlockId.Gasoline) extraRadius = 2.5;
+      }
+    }
+
+    this.world.carveCrater(center.x, center.y, center.z, meta.radius + extraRadius);
+
+    if (meta.isNuclear) {
+      this.radiationZones.push({
+        center: center.clone(),
+        radius: meta.radius + 7,
+        remaining: 45,
+      });
+      this.onNotify?.('☢️ Zona de Radiación temporal activa (equipa Armadura de Plomo)');
+    }
 
     const group = new THREE.Group();
     group.position.copy(center);
-
     const stemMat = new THREE.MeshBasicMaterial({
       color: meta.isNuclear ? 0xf97316 : 0x64748b,
       transparent: true,
@@ -188,12 +200,10 @@ export class NukeSystem {
       const stem = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 2.4, 10, 8), stemMat);
       stem.position.y = 5;
       group.add(stem);
-
       const cap = new THREE.Mesh(new THREE.SphereGeometry(5.2, 10, 8), capMat);
       cap.scale.set(1.35, 0.72, 1.35);
       cap.position.y = 11.4;
       group.add(cap);
-
       const ring = new THREE.Mesh(new THREE.TorusGeometry(3.9, 1.0, 6, 12), stemMat);
       ring.rotation.x = Math.PI / 2;
       ring.position.y = 7.8;
@@ -232,90 +242,75 @@ export class NukeSystem {
       this.screenFlashAlpha = Math.max(0, this.screenFlashAlpha - dt * 1.45);
     }
 
-    // Armed bombs countdown
+    for (let i = this.radiationZones.length - 1; i >= 0; i--) {
+      this.radiationZones[i].remaining -= dt;
+      if (this.radiationZones[i].remaining <= 0) this.radiationZones.splice(i, 1);
+    }
+
     for (let i = this.armed.length - 1; i >= 0; i--) {
       const b = this.armed[i];
       b.remaining -= dt;
       b.beepTick += dt;
-      const pulse = Math.sin(b.remaining * 18) > 0;
-      (b.indicator.material as THREE.MeshBasicMaterial).opacity = pulse ? 0.65 : 0.1;
-
+      (b.indicator.material as THREE.MeshBasicMaterial).opacity = Math.sin(b.remaining * 18) > 0 ? 0.65 : 0.1;
       if (b.beepTick >= 0.6) {
         b.beepTick = 0;
         sfx.playCountdownBeep(b.remaining < 1);
       }
-
       if (b.remaining <= 0) {
         this.scene.remove(b.indicator);
-        disposeObject(b.indicator);
+        disposeObj(b.indicator);
         this.world.setBlock(b.blockPos.x, b.blockPos.y, b.blockPos.z, BlockId.Air, true, false);
         this.detonateAt(b.pos, b.meta);
         this.armed.splice(i, 1);
       }
     }
 
-    // Missiles in flight
     for (let i = this.missiles.length - 1; i >= 0; i--) {
       const m = this.missiles[i];
       m.progress += dt / m.duration;
       const t = Math.min(1, m.progress);
-
       const pos = new THREE.Vector3().lerpVectors(m.start, m.target, t);
       pos.y += 20 * 4 * t * (1 - t);
-
       const nextT = Math.min(1, t + 0.02);
       const nextPos = new THREE.Vector3().lerpVectors(m.start, m.target, nextT);
       nextPos.y += 20 * 4 * nextT * (1 - nextT);
-
       m.mesh.position.copy(pos);
       m.mesh.lookAt(nextPos);
       m.mesh.rotateX(Math.PI / 2);
 
       if (m.progress >= 1) {
         this.scene.remove(m.mesh);
-        disposeObject(m.mesh);
+        disposeObj(m.mesh);
         this.detonateAt(m.target, m.meta);
         this.missiles.splice(i, 1);
       }
     }
 
-    // Mushroom clouds
     for (let i = this.clouds.length - 1; i >= 0; i--) {
       const c = this.clouds[i];
       c.age += dt;
       const t = c.age / c.maxAge;
-
-      const scaleGrow = c.isNuclear ? 0.45 + Math.min(1.45, t * 2.1) : 0.6 + t * 1.0;
-      c.group.scale.set(scaleGrow, scaleGrow, scaleGrow);
+      const s = c.isNuclear ? 0.45 + Math.min(1.45, t * 2.1) : 0.6 + t;
+      c.group.scale.set(s, s, s);
       c.group.position.y += dt * (c.isNuclear ? 1.05 : 0.6);
-
-      const swScale = 1 + t * (c.isNuclear ? 10 : 4);
-      c.shockwave.scale.set(swScale, swScale, 1);
+      const sw = 1 + t * (c.isNuclear ? 10 : 4);
+      c.shockwave.scale.set(sw, sw, 1);
       (c.shockwave.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.85 * (1 - t));
-
       if (c.age >= c.maxAge) {
         this.scene.remove(c.group);
-        disposeObject(c.group);
+        disposeObj(c.group);
         this.clouds.splice(i, 1);
       }
     }
   }
 
   public clearAll() {
-    for (const b of this.armed) {
-      this.scene.remove(b.indicator);
-      disposeObject(b.indicator);
-    }
+    for (const b of this.armed) { this.scene.remove(b.indicator); disposeObj(b.indicator); }
+    for (const m of this.missiles) { this.scene.remove(m.mesh); disposeObj(m.mesh); }
+    for (const c of this.clouds) { this.scene.remove(c.group); disposeObj(c.group); }
     this.armed = [];
-    for (const m of this.missiles) {
-      this.scene.remove(m.mesh);
-      disposeObject(m.mesh);
-    }
     this.missiles = [];
-    for (const c of this.clouds) {
-      this.scene.remove(c.group);
-      disposeObject(c.group);
-    }
     this.clouds = [];
+    this.radiationZones = [];
   }
 }

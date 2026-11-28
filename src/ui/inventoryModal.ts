@@ -1,15 +1,18 @@
+import { ArmorSlot, ArmorTier, BlockId, HotbarItem, InventoryTab } from '../types';
+import { FULL_TITLE } from '../config/version';
 import {
-  ArmorSlot,
-  ArmorTier,
-  BlockId,
-  HotbarItem,
-  InventoryTab,
-} from '../types';
-import { ARMOR_TIERS, BLOCK_CATALOG, CONSTRUCTION_BLOCKS } from '../data/catalog';
+  ARMOR_TIERS,
+  BASIC_BLOCKS,
+  BLOCK_CATALOG,
+  LIQUID_BLOCKS,
+  MINERAL_BLOCKS,
+  TOOLS_CATALOG,
+} from '../data/catalog';
 import { FURNITURE_LIST } from '../mods/furniture';
 import { VEHICLE_LIST } from '../mods/vehicles';
 import { NUKE_LIST } from '../mods/nukes';
-import { VILLAGER_LIST, WARRIOR_LIST } from '../mods/npcs';
+import { STRUCTURE_LIST } from '../world/structures';
+import { NPC_LIST } from '../mods/npcs';
 import { KrassmanEngine } from '../engine/gameEngine';
 import { sfx } from '../audio/sfx';
 
@@ -22,20 +25,20 @@ const DESIGNER_PALETTE = [
 
 export class InventoryModal {
   private overlay: HTMLDivElement;
-  private activeTab: InventoryTab = 'construccion';
+  private activeTab: InventoryTab = 'basicos';
   private showDesigner = false;
 
-  // Block Designer state
+  // 16x16 Block Creator state
   private pixels: string[] = Array(256).fill('#38bdf8');
   private selectedColor = '#ef4444';
   private tool: 'pencil' | 'eraser' | 'fill' = 'pencil';
-  private blockName = 'Mi Dibujo';
+  private blockName = 'Mi Bloque 1';
   private isPainting = false;
 
   constructor(private uiRoot: HTMLElement, private engine: KrassmanEngine) {
     this.overlay = document.createElement('div');
     this.overlay.className =
-      'fixed inset-0 z-40 hidden items-center justify-center bg-black/65 p-2 sm:p-4 pointer-events-auto';
+      'fixed inset-0 z-40 hidden items-center justify-center bg-black/70 p-2 sm:p-4 pointer-events-auto';
     this.uiRoot.appendChild(this.overlay);
   }
 
@@ -61,114 +64,85 @@ export class InventoryModal {
     }
 
     const tabs: Array<[InventoryTab, string, string]> = [
-      ['construccion', '🧱', 'Construcción'],
-      ['muebles', '🛋️', 'Muebles'],
+      ['basicos', '🧱', 'Básicos'],
+      ['minerales', '💎', 'Minerales'],
+      ['liquidos', '💧', 'Líquidos'],
+      ['muebles', '🎮', 'Muebles y Consolas'],
       ['vehiculos', '🚗', 'Vehículos'],
       ['nucleares', '☢️', 'Nucleares'],
-      ['aldeanos', '🧑‍🌾', 'Aldeanos'],
-      ['creaciones', '🎨', 'Mis Creaciones'],
+      ['edificios', '🏢', 'Edificios y Refugios'],
+      ['personajes', '🪖', 'Personajes'],
+      ['creador', '🎨', 'Creador Bloques'],
     ];
 
     const armor = this.engine.armor;
-    const helmetColor = ARMOR_TIERS[armor.casco].color;
-    const chestColor = ARMOR_TIERS[armor.pechera].color;
-    const legsColor = ARMOR_TIERS[armor.pantalon].color;
-    const bootsColor = ARMOR_TIERS[armor.botas].color;
+    const antiRad = this.engine.hasAntiRadiationArmor();
 
     this.overlay.innerHTML = `
-      <div class="parchment-panel w-full max-w-4xl h-[92vh] max-h-[540px] flex flex-col p-2.5 sm:p-3">
-        <!-- Header -->
+      <div class="inv-panel w-full max-w-5xl h-[92vh] max-h-[560px] flex flex-col p-2.5 sm:p-3">
         <div class="flex items-center justify-between pb-2 border-b-2 border-[#8a734a] shrink-0">
           <div class="flex items-center gap-2">
-            <span class="font-black text-sm sm:text-base">📦 INVENTARIO — KRASSMAN 6</span>
+            <span class="font-black text-sm sm:text-base">📦 INVENTARIO — ${FULL_TITLE}</span>
             <span class="text-[11px] bg-[#b89f72] px-2 py-0.5 border border-[#5c4028] font-bold">
-              Ranura activa: #${this.engine.activeSlot + 1}
+              Ranura #${this.engine.activeSlot + 1}
             </span>
           </div>
-          <button id="inv-close" class="parchment-slot px-3 py-1 font-black text-xs hover:bg-[#f5d784]">
-            ✕ CERRAR
-          </button>
+          <button id="inv-close" class="inv-slot px-3 py-1 font-black text-xs hover:bg-[#f5d784]">✕ CERRAR</button>
         </div>
 
-        <!-- Split Body: Left (Tabs + Item Grid) | Right (Armadura + Voxel Character) -->
         <div class="flex-1 flex gap-2.5 pt-2 min-h-0 overflow-hidden">
-          <!-- LEFT HALF -->
-          <div class="flex-[1.55] flex gap-2 min-w-0 min-h-0">
-            <!-- Vertical Category Tabs -->
-            <div class="flex flex-col gap-1 shrink-0 w-24 sm:w-32 overflow-y-auto scrollbar-none">
+          <!-- LEFT HALF: Vertical Tabs + Grid -->
+          <div class="flex-[1.6] flex gap-2 min-w-0 min-h-0">
+            <div class="flex flex-col gap-1 shrink-0 w-28 sm:w-36 overflow-y-auto scrollbar-none">
               ${tabs
                 .map(
-                  ([id, ic, label]) => `
-                <button data-tab="${id}" class="inv-tab text-left px-2 py-2 text-[11px] font-black flex items-center gap-1.5 ${
-                    id === this.activeTab ? 'parchment-slot-active' : 'parchment-slot'
+                  ([id, ic, lbl]) => `
+                <button data-tab="${id}" class="inv-tab text-left px-2 py-1.5 text-[11px] font-black flex items-center gap-1.5 ${
+                    id === this.activeTab ? 'inv-slot-active' : 'inv-slot'
                   }">
-                  <span>${ic}</span>
-                  <span class="truncate">${label}</span>
+                  <span>${ic}</span><span class="truncate">${lbl}</span>
                 </button>`
                 )
                 .join('')}
             </div>
 
-            <!-- Item Grid -->
-            <div id="inv-grid-container" class="flex-1 bg-[#cbb283] border-2 border-[#5c4028] p-2 overflow-y-auto">
-              ${this.buildLeftGridHtml()}
+            <div class="flex-1 bg-[#cbb283] border-2 border-[#5c4028] p-2 overflow-y-auto">
+              ${this.buildGridHtml()}
             </div>
           </div>
 
-          <!-- RIGHT HALF: ARMADURA & PERSONAJE VOXEL -->
-          <div class="flex-1 bg-[#cbb283] border-2 border-[#5c4028] p-2.5 flex flex-col justify-between min-w-[200px] overflow-y-auto">
+          <!-- RIGHT HALF: ARMADURA + PERSONAJE VOXEL -->
+          <div class="flex-1 bg-[#cbb283] border-2 border-[#5c4028] p-2.5 flex flex-col justify-between min-w-[195px] overflow-y-auto">
             <div class="text-center font-black text-xs sm:text-sm border-b-2 border-[#8a734a] pb-1">
               🛡️ ARMADURA
+              ${antiRad ? '<div class="text-[10px] text-emerald-900">☢️ Protección Anti-Radiación ACTIVA</div>' : ''}
             </div>
 
-            <!-- Voxel Character Visual + 4 Armor Slots -->
             <div class="flex items-center justify-around gap-2 my-2">
-              <!-- Live Voxel Character Preview -->
-              <div class="flex flex-col items-center bg-[#9e865a] border-2 border-[#5c4028] px-4 py-3">
-                <!-- Head + Helmet -->
+              <div class="flex flex-col items-center bg-[#9e865a] border-2 border-[#5c4028] px-3.5 py-2.5">
                 <div class="w-10 h-10 bg-[#fde68a] border-2 border-[#2b1d12] relative flex items-center justify-center">
-                  ${
-                    armor.casco !== 'none'
-                      ? `<div class="absolute top-0 left-0 right-0 h-4 border-b-2 border-black/40" style="background:${helmetColor}"></div>`
-                      : ''
-                  }
-                  <div class="flex gap-2 mt-1">
-                    <div class="w-1.5 h-1.5 bg-slate-900"></div>
-                    <div class="w-1.5 h-1.5 bg-slate-900"></div>
-                  </div>
+                  ${armor.casco !== 'none' ? `<div class="absolute top-0 left-0 right-0 h-4 border-b-2 border-black/40" style="background:${ARMOR_TIERS[armor.casco].color}"></div>` : ''}
+                  <div class="flex gap-2 mt-1"><div class="w-1.5 h-1.5 bg-slate-900"></div><div class="w-1.5 h-1.5 bg-slate-900"></div></div>
                 </div>
-                <!-- Torso + Chestplate -->
                 <div class="flex items-start">
                   <div class="w-3 h-11 bg-[#fde68a] border-2 border-[#2b1d12]"></div>
-                  <div class="w-10 h-12 border-2 border-[#2b1d12]" style="background:${
-                    armor.pechera !== 'none' ? chestColor : '#0284c7'
-                  }"></div>
+                  <div class="w-10 h-12 border-2 border-[#2b1d12]" style="background:${armor.pechera !== 'none' ? ARMOR_TIERS[armor.pechera].color : '#0284c7'}"></div>
                   <div class="w-3 h-11 bg-[#fde68a] border-2 border-[#2b1d12]"></div>
                 </div>
-                <!-- Legs + Pants + Boots -->
                 <div class="flex gap-0.5">
-                  <div class="w-4.5 h-10 border-2 border-[#2b1d12] flex flex-col justify-end" style="background:${
-                    armor.pantalon !== 'none' ? legsColor : '#1e3a8a'
-                  }">
-                    ${
-                      armor.botas !== 'none'
-                        ? `<div class="h-3 border-t-2 border-black/40" style="background:${bootsColor}"></div>`
-                        : ''
-                    }
-                  </div>
-                  <div class="w-4.5 h-10 border-2 border-[#2b1d12] flex flex-col justify-end" style="background:${
-                    armor.pantalon !== 'none' ? legsColor : '#1e3a8a'
-                  }">
-                    ${
-                      armor.botas !== 'none'
-                        ? `<div class="h-3 border-t-2 border-black/40" style="background:${bootsColor}"></div>`
-                        : ''
-                    }
-                  </div>
+                  ${[0, 1]
+                    .map(
+                      () => `
+                    <div class="w-4.5 h-10 border-2 border-[#2b1d12] flex flex-col justify-end" style="background:${
+                      armor.pantalon !== 'none' ? ARMOR_TIERS[armor.pantalon].color : '#1e3a8a'
+                    }">
+                      ${armor.botas !== 'none' ? `<div class="h-3 border-t-2 border-black/40" style="background:${ARMOR_TIERS[armor.botas].color}"></div>` : ''}
+                    </div>`
+                    )
+                    .join('')}
                 </div>
               </div>
 
-              <!-- 4 Armor Slots -->
               <div class="flex flex-col gap-1.5 flex-1 max-w-[130px]">
                 ${(
                   [
@@ -180,13 +154,11 @@ export class InventoryModal {
                 )
                   .map(
                     ([slot, label]) => `
-                  <button data-armor-slot="${slot}" class="armor-cycle-btn parchment-slot px-2 py-1.5 text-left text-[11px] font-bold flex items-center justify-between">
+                  <button data-armor-slot="${slot}" class="armor-btn inv-slot px-2 py-1.5 text-left text-[11px] font-bold flex items-center justify-between">
                     <span>${label}</span>
-                    <span class="px-1.5 py-0.5 text-[10px] border border-black/40 text-white" style="background:${
-                      armor[slot] === 'none' ? '#64748b' : ARMOR_TIERS[armor[slot]].color
-                    }; color:${armor[slot] === 'oro' || armor[slot] === 'hierro' ? '#0f172a' : '#fff'}">
-                      ${ARMOR_TIERS[armor[slot]].name.split(' ')[0]}
-                    </span>
+                    <span class="px-1.5 py-0.5 text-[10px] border border-black/40" style="background:${ARMOR_TIERS[armor[slot]].color};color:${
+                      armor[slot] === 'oro' || armor[slot] === 'hierro' ? '#0f172a' : '#fff'
+                    }">${ARMOR_TIERS[armor[slot]].name}</span>
                   </button>`
                   )
                   .join('')}
@@ -194,43 +166,81 @@ export class InventoryModal {
             </div>
 
             <div class="text-[10px] text-center font-bold text-[#4a3420]">
-              Toca cada ranura para cambiar entre Cuero, Hierro, Oro y Diamante.
+              Equipa 2+ piezas de <b>Plomo ☢️</b> para bloquear la Radiación.
             </div>
           </div>
         </div>
       </div>
     `;
 
-    this.bindInventoryEvents();
+    this.bindEvents();
   }
 
-  private buildLeftGridHtml(): string {
-    if (this.activeTab === 'construccion') {
-      return `
-        <div class="grid grid-cols-4 sm:grid-cols-5 gap-1.5">
-          ${CONSTRUCTION_BLOCKS.map((bId) => {
+  private blockGrid(ids: BlockId[]): string {
+    return `
+      <div class="grid grid-cols-4 sm:grid-cols-5 gap-1.5">
+        ${ids
+          .map((bId) => {
             const meta = BLOCK_CATALOG[bId];
             const preview = this.engine.atlas.tilePreviews.get(bId);
             return `
-              <button data-kind="block" data-id="${bId}" class="inv-item parchment-slot p-1.5 flex flex-col items-center justify-center hover:bg-[#f5d784]">
+              <button data-kind="block" data-id="${bId}" class="inv-item inv-slot p-1.5 flex flex-col items-center hover:bg-[#f5d784]">
                 <img src="${preview}" class="w-8 h-8" style="image-rendering:pixelated" alt="${meta.name}" />
                 <span class="text-[10px] font-bold mt-1 truncate w-full text-center">${meta.name}</span>
               </button>
             `;
-          }).join('')}
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  private buildGridHtml(): string {
+    if (this.activeTab === 'basicos') {
+      return `
+        <div class="mb-2">
+          <div class="text-[11px] font-black mb-1">🛠️ HERRAMIENTAS Y BEBIDA</div>
+          <div class="grid grid-cols-3 gap-1.5">
+            ${TOOLS_CATALOG.map(
+              (t) => `
+              <button data-kind="tool" data-id="${t.id}" class="inv-item inv-slot p-1.5 flex flex-col items-center text-center hover:bg-[#f5d784]">
+                <span class="text-xl">${t.icon}</span>
+                <span class="text-[10px] font-black">${t.name}</span>
+              </button>`
+            ).join('')}
+          </div>
+        </div>
+        <div class="text-[11px] font-black mb-1">🧱 CONSTRUCCIÓN</div>
+        ${this.blockGrid(BASIC_BLOCKS)}
+      `;
+    }
+
+    if (this.activeTab === 'minerales') {
+      return `
+        <div class="text-[11px] font-black mb-1.5">💎 LOS 7 MINERALES (MENA Y BLOQUE)</div>
+        ${this.blockGrid(MINERAL_BLOCKS)}
+      `;
+    }
+
+    if (this.activeTab === 'liquidos') {
+      return `
+        <div class="text-[11px] font-black mb-1.5">💧 LOS 5 LÍQUIDOS INTERACTIVOS</div>
+        ${this.blockGrid(LIQUID_BLOCKS)}
+        <div class="text-[10px] font-bold text-[#4a3420] mt-2">
+          • Agua: nadar y apaga quemaduras • Lava: quemaduras • Petróleo: frena y es inflamable • Gasolina: combustible explosivo • Jugo de Manzana: vierte o bébelo (herramienta 🧃).
         </div>
       `;
     }
 
     if (this.activeTab === 'muebles') {
       return `
-        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
           ${FURNITURE_LIST.map(
             (f) => `
-            <button data-kind="furniture" data-id="${f.id}" class="inv-item parchment-slot p-2 flex flex-col items-center text-center hover:bg-[#f5d784]">
+            <button data-kind="furniture" data-id="${f.id}" class="inv-item inv-slot p-2 flex flex-col items-center text-center hover:bg-[#f5d784]">
               <span class="text-2xl">${f.icon}</span>
               <span class="text-xs font-black mt-0.5">${f.name}</span>
-              <span class="text-[10px] text-[#4a3420] leading-tight mt-0.5">${f.hint}</span>
+              <span class="text-[9px] text-[#4a3420] leading-tight">${f.hint}</span>
             </button>`
           ).join('')}
         </div>
@@ -239,13 +249,13 @@ export class InventoryModal {
 
     if (this.activeTab === 'vehiculos') {
       return `
-        <div class="grid grid-cols-2 gap-2">
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
           ${VEHICLE_LIST.map(
             (v) => `
-            <button data-kind="vehicle" data-id="${v.id}" class="inv-item parchment-slot p-2.5 flex flex-col items-center text-center hover:bg-[#f5d784]">
+            <button data-kind="vehicle" data-id="${v.id}" class="inv-item inv-slot p-2.5 flex flex-col items-center text-center hover:bg-[#f5d784]">
               <span class="text-3xl">${v.icon}</span>
               <span class="text-xs font-black mt-1">${v.name}</span>
-              <span class="text-[10px] text-[#4a3420] leading-tight mt-0.5">${v.hint}</span>
+              <span class="text-[10px] text-[#4a3420] leading-tight">${v.hint}</span>
             </button>`
           ).join('')}
         </div>
@@ -254,92 +264,81 @@ export class InventoryModal {
 
     if (this.activeTab === 'nucleares') {
       return `
-        <div class="grid grid-cols-2 gap-2">
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
           ${NUKE_LIST.map(
             (n) => `
-            <button data-kind="nuke" data-id="${n.id}" class="inv-item parchment-slot p-2.5 flex flex-col items-center text-center hover:bg-[#f5d784]">
+            <button data-kind="nuke" data-id="${n.id}" class="inv-item inv-slot p-2.5 flex flex-col items-center text-center hover:bg-[#f5d784]">
               <span class="text-3xl">${n.icon}</span>
               <span class="text-xs font-black mt-1">${n.name}</span>
-              <span class="text-[10px] text-[#4a3420] leading-tight mt-0.5">${n.hint}</span>
+              <span class="text-[10px] text-[#4a3420] leading-tight">${n.hint}</span>
             </button>`
           ).join('')}
         </div>
       `;
     }
 
-    if (this.activeTab === 'aldeanos') {
+    if (this.activeTab === 'edificios') {
       return `
-        <div class="space-y-3">
-          <div>
-            <div class="text-xs font-black mb-1.5 text-emerald-950">🧑‍🌾 ALDEANOS PACÍFICOS (POR OFICIO)</div>
-            <div class="grid grid-cols-2 gap-1.5">
-              ${VILLAGER_LIST.map(
-                (v) => `
-                <button data-kind="npc" data-id="${v.id}" class="inv-item parchment-slot p-2 flex items-center gap-2 text-left hover:bg-[#f5d784]">
-                  <div class="w-9 h-9 rounded-full border-2 border-[#2b1d12] flex items-center justify-center text-lg shrink-0" style="background:${v.eggColor}">
-                    ${v.icon}
-                  </div>
-                  <div class="min-w-0">
-                    <div class="text-[11px] font-black truncate">${v.name}</div>
-                    <div class="text-[9px] text-[#4a3420] leading-tight">${v.hint}</div>
-                  </div>
-                </button>`
-              ).join('')}
-            </div>
-          </div>
-
-          <div class="pt-2 border-t-2 border-[#8a734a]">
-            <div class="text-xs font-black mb-1.5 text-rose-950">⚔️ GUERREROS (SOLO SI DECIDES SACARLOS)</div>
-            <div class="grid grid-cols-2 gap-1.5">
-              ${WARRIOR_LIST.map(
-                (w) => `
-                <button data-kind="npc" data-id="${w.id}" class="inv-item parchment-slot p-2 flex items-center gap-2 text-left hover:bg-[#f5d784]">
-                  <div class="w-9 h-9 rounded-full border-2 border-[#2b1d12] flex items-center justify-center text-lg shrink-0 text-white" style="background:${w.eggColor}">
-                    ${w.icon}
-                  </div>
-                  <div class="min-w-0">
-                    <div class="text-[11px] font-black truncate">${w.name}</div>
-                    <div class="text-[9px] text-[#4a3420] leading-tight">${w.hint}</div>
-                  </div>
-                </button>`
-              ).join('')}
-            </div>
-          </div>
+        <div class="grid grid-cols-2 gap-1.5">
+          ${STRUCTURE_LIST.map(
+            (s) => `
+            <button data-kind="structure" data-id="${s.id}" class="inv-item inv-slot p-2 flex items-center gap-2 text-left hover:bg-[#f5d784]">
+              <span class="text-2xl shrink-0">${s.icon}</span>
+              <div class="min-w-0">
+                <div class="text-[11px] font-black truncate">${s.name}</div>
+                <div class="text-[9px] text-[#4a3420] leading-tight">${s.hint}</div>
+              </div>
+            </button>`
+          ).join('')}
         </div>
       `;
     }
 
-    // Mis Creaciones (Block Designer!)
+    if (this.activeTab === 'personajes') {
+      return `
+        <div class="grid grid-cols-2 gap-1.5">
+          ${NPC_LIST.map(
+            (n) => `
+            <button data-kind="npc" data-id="${n.id}" class="inv-item inv-slot p-2 flex items-center gap-2 text-left hover:bg-[#f5d784]">
+              <div class="w-9 h-9 rounded-full border-2 border-[#2b1d12] flex items-center justify-center text-lg shrink-0" style="background:${n.badgeColor}">
+                ${n.icon}
+              </div>
+              <div class="min-w-0">
+                <div class="text-[11px] font-black truncate">${n.name}</div>
+                <div class="text-[9px] text-[#4a3420] leading-tight">${n.hint}</div>
+              </div>
+            </button>`
+          ).join('')}
+        </div>
+      `;
+    }
+
+    // Creador de Bloques 16x16
     return `
       <div class="space-y-3">
         <button id="btn-open-designer" class="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm border-2 border-[#2b1d12] shadow">
-          🎨 + Diseñar Bloque Nuevo (Lienzo 16×16)
+          🎨 Creador de Bloques (Lienzo 16×16)
         </button>
-
         ${
           this.engine.customBlocks.length === 0
-            ? `<div class="text-xs font-bold text-center text-[#4a3420] py-6">
-                Aún no has dibujado bloques propios. ¡Pulsa el botón verde para crear tu primer bloque 3D!
-               </div>`
+            ? `<div class="text-xs font-bold text-center text-[#4a3420] py-6">Dibuja tu propio bloque 16×16 y constrúyelo en 3D.</div>`
             : `<div class="grid grid-cols-3 sm:grid-cols-4 gap-2">
                 ${this.engine.customBlocks
-                  .map((cb) => {
-                    const preview = this.engine.atlas.tilePreviews.get(cb.blockId);
-                    return `
-                      <button data-kind="block" data-id="${cb.blockId}" class="inv-item parchment-slot p-2 flex flex-col items-center hover:bg-[#f5d784]">
-                        <img src="${preview}" class="w-10 h-10 border border-black/40" style="image-rendering:pixelated" alt="${cb.name}" />
-                        <span class="text-[10px] font-black mt-1 truncate w-full text-center">${cb.name}</span>
-                      </button>
-                    `;
-                  })
+                  .map(
+                    (cb) => `
+                  <button data-kind="block" data-id="${cb.blockId}" class="inv-item inv-slot p-2 flex flex-col items-center hover:bg-[#f5d784]">
+                    <img src="${this.engine.atlas.tilePreviews.get(cb.blockId)}" class="w-10 h-10 border border-black/40" style="image-rendering:pixelated" alt="${cb.name}" />
+                    <span class="text-[10px] font-black mt-1 truncate w-full text-center">${cb.name}</span>
+                  </button>`
+                  )
                   .join('')}
-               </div>`
+              </div>`
         }
       </div>
     `;
   }
 
-  private bindInventoryEvents() {
+  private bindEvents() {
     this.overlay.querySelector('#inv-close')?.addEventListener('click', () => {
       sfx.playButton();
       this.close();
@@ -360,20 +359,17 @@ export class InventoryModal {
       this.render();
     });
 
-    // Armor cycle buttons
-    const order: ArmorTier[] = ['none', 'cuero', 'hierro', 'oro', 'diamante'];
-    this.overlay.querySelectorAll<HTMLButtonElement>('.armor-cycle-btn').forEach((btn) => {
+    const tiers: ArmorTier[] = ['none', 'cuero', 'hierro', 'oro', 'diamante', 'plomo'];
+    this.overlay.querySelectorAll<HTMLButtonElement>('.armor-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         sfx.playButton();
         const slot = btn.dataset.armorSlot as ArmorSlot;
-        const cur = this.engine.armor[slot];
-        const next = order[(order.indexOf(cur) + 1) % order.length];
+        const next = tiers[(tiers.indexOf(this.engine.armor[slot]) + 1) % tiers.length];
         this.engine.setArmorPiece(slot, next);
         this.render();
       });
     });
 
-    // Item click -> equip into active hotbar slot & close
     this.overlay.querySelectorAll<HTMLButtonElement>('.inv-item').forEach((btn) => {
       btn.addEventListener('click', () => {
         sfx.playButton();
@@ -384,6 +380,9 @@ export class InventoryModal {
         if (kind === 'block') {
           const bId = Number(id) as BlockId;
           item = { kind: 'block', id, name: BLOCK_CATALOG[bId].name, icon: '🧱', blockId: bId };
+        } else if (kind === 'tool') {
+          const t = TOOLS_CATALOG.find((x) => x.id === id)!;
+          item = { kind: 'tool', id, name: t.name, icon: t.icon };
         } else if (kind === 'furniture') {
           const f = FURNITURE_LIST.find((x) => x.id === id)!;
           item = { kind: 'furniture', id, name: f.name, icon: f.icon };
@@ -393,8 +392,11 @@ export class InventoryModal {
         } else if (kind === 'nuke') {
           const n = NUKE_LIST.find((x) => x.id === id)!;
           item = { kind: 'nuke', id, name: n.name, icon: n.icon };
+        } else if (kind === 'structure') {
+          const s = STRUCTURE_LIST.find((x) => x.id === id)!;
+          item = { kind: 'structure', id, name: s.name, icon: s.icon };
         } else {
-          const npc = [...VILLAGER_LIST, ...WARRIOR_LIST].find((x) => x.id === id)!;
+          const npc = NPC_LIST.find((x) => x.id === id)!;
           item = { kind: 'npc', id, name: npc.name, icon: npc.icon };
         }
 
@@ -404,29 +406,24 @@ export class InventoryModal {
     });
   }
 
-  /**
-   * Kid-friendly 16x16 tactile Pixel Block Designer
-   */
   private renderBlockDesigner() {
     this.overlay.innerHTML = `
-      <div class="parchment-panel w-full max-w-2xl max-h-[94vh] flex flex-col p-3 overflow-y-auto">
+      <div class="inv-panel w-full max-w-2xl max-h-[94vh] flex flex-col p-3 overflow-y-auto">
         <div class="flex items-center justify-between pb-2 border-b-2 border-[#8a734a]">
-          <span class="font-black text-sm sm:text-base">🎨 DISEÑAR BLOQUE 3D (16×16)</span>
-          <button id="des-back" class="parchment-slot px-3 py-1 font-black text-xs">← Volver</button>
+          <span class="font-black text-sm sm:text-base">🎨 CREADOR DE BLOQUES 3D (16×16)</span>
+          <button id="des-back" class="inv-slot px-3 py-1 font-black text-xs">← Volver</button>
         </div>
 
         <div class="flex flex-col sm:flex-row gap-3 pt-3 items-center sm:items-start justify-center">
-          <!-- 16x16 Interactive Canvas -->
           <canvas id="des-canvas" width="256" height="256" class="border-4 border-[#2b1d12] bg-white touch-none cursor-crosshair shrink-0" style="width:240px;height:240px;image-rendering:pixelated"></canvas>
 
-          <!-- Tools + 16-Color Palette -->
           <div class="flex-1 flex flex-col gap-2.5 w-full">
             <input id="des-name" type="text" maxlength="18" value="${this.blockName}" class="w-full px-2.5 py-1.5 bg-[#f5ebd6] border-2 border-[#5c4028] font-bold text-xs text-[#2b1d12]" placeholder="Nombre de tu bloque..." />
 
             <div class="grid grid-cols-3 gap-1.5">
-              <button data-tool="pencil" class="des-tool py-1.5 text-xs font-black ${this.tool === 'pencil' ? 'parchment-slot-active' : 'parchment-slot'}">✏️ Lápiz</button>
-              <button data-tool="eraser" class="des-tool py-1.5 text-xs font-black ${this.tool === 'eraser' ? 'parchment-slot-active' : 'parchment-slot'}">🧽 Borrar</button>
-              <button data-tool="fill" class="des-tool py-1.5 text-xs font-black ${this.tool === 'fill' ? 'parchment-slot-active' : 'parchment-slot'}">🪣 Bote</button>
+              <button data-tool="pencil" class="des-tool py-1.5 text-xs font-black ${this.tool === 'pencil' ? 'inv-slot-active' : 'inv-slot'}">✏️ Lápiz</button>
+              <button data-tool="eraser" class="des-tool py-1.5 text-xs font-black ${this.tool === 'eraser' ? 'inv-slot-active' : 'inv-slot'}">🧽 Borrar</button>
+              <button data-tool="fill" class="des-tool py-1.5 text-xs font-black ${this.tool === 'fill' ? 'inv-slot-active' : 'inv-slot'}">🪣 Bote</button>
             </div>
 
             <div class="grid grid-cols-8 gap-1">
@@ -451,10 +448,8 @@ export class InventoryModal {
 
     const redraw = () => {
       for (let i = 0; i < 256; i++) {
-        const x = (i % 16) * 16;
-        const y = Math.floor(i / 16) * 16;
         ctx.fillStyle = this.pixels[i];
-        ctx.fillRect(x, y, 16, 16);
+        ctx.fillRect((i % 16) * 16, Math.floor(i / 16) * 16, 16, 16);
       }
       ctx.strokeStyle = 'rgba(0,0,0,0.12)';
       ctx.lineWidth = 1;
@@ -478,7 +473,6 @@ export class InventoryModal {
       if (px < 0 || px >= 16 || py < 0 || py >= 16) return;
       const idx = py * 16 + px;
       const paintCol = this.tool === 'eraser' ? '#ffffff' : this.selectedColor;
-
       if (this.tool === 'fill') {
         const target = this.pixels[idx];
         if (target === paintCol) return;
@@ -506,18 +500,16 @@ export class InventoryModal {
       e.preventDefault();
       applyAt(e.clientX, e.clientY);
     });
-    window.addEventListener('pointerup', () => (this.isPainting = false), { once: false });
+    window.addEventListener('pointerup', () => (this.isPainting = false));
 
     this.overlay.querySelector('#des-back')?.addEventListener('click', () => {
       sfx.playButton();
       this.showDesigner = false;
       this.render();
     });
-
     this.overlay.querySelector<HTMLInputElement>('#des-name')?.addEventListener('input', (e) => {
       this.blockName = (e.currentTarget as HTMLInputElement).value;
     });
-
     this.overlay.querySelectorAll<HTMLButtonElement>('.des-tool').forEach((btn) => {
       btn.addEventListener('click', () => {
         sfx.playButton();
@@ -525,7 +517,6 @@ export class InventoryModal {
         this.renderBlockDesigner();
       });
     });
-
     this.overlay.querySelectorAll<HTMLButtonElement>('.des-color').forEach((btn) => {
       btn.addEventListener('click', () => {
         sfx.playButton();
@@ -534,9 +525,8 @@ export class InventoryModal {
         this.renderBlockDesigner();
       });
     });
-
     this.overlay.querySelector('#des-save')?.addEventListener('click', () => {
-      sfx.playStar();
+      sfx.playDrink();
       this.engine.saveCustomBlock(this.blockName, this.pixels);
       this.showDesigner = false;
       this.close();

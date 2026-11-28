@@ -1,9 +1,5 @@
 import { KrassmanEngine } from '../engine/gameEngine';
 
-/**
- * Minimalist mobile touch controls (square virtual joystick + smooth right camera swipe + quick tap)
- * plus keyboard fallback for desktop testing.
- */
 export function bindTouchAndKeyboardControls(
   engine: KrassmanEngine,
   joystickZone: HTMLElement,
@@ -23,7 +19,6 @@ export function bindTouchAndKeyboardControls(
     const angle = Math.atan2(dy, dx);
     const nx = Math.cos(angle) * clamped;
     const ny = Math.sin(angle) * clamped;
-
     joystickKnob.style.transform = `translate(${nx}px, ${ny}px)`;
     engine.input.moveX = nx / maxRadius;
     engine.input.moveZ = ny / maxRadius;
@@ -53,14 +48,9 @@ export function bindTouchAndKeyboardControls(
     updateJoystick(e.clientX, e.clientY);
   });
 
-  joystickZone.addEventListener('pointerup', (e) => {
-    if (e.pointerId === joyTouchId) resetJoystick();
-  });
-  joystickZone.addEventListener('pointercancel', (e) => {
-    if (e.pointerId === joyTouchId) resetJoystick();
-  });
+  joystickZone.addEventListener('pointerup', (e) => { if (e.pointerId === joyTouchId) resetJoystick(); });
+  joystickZone.addEventListener('pointercancel', (e) => { if (e.pointerId === joyTouchId) resetJoystick(); });
 
-  // Right-side camera swipe + short tap to place/use!
   let lookPointerId: number | null = null;
   let lastX = 0;
   let lastY = 0;
@@ -92,7 +82,6 @@ export function bindTouchAndKeyboardControls(
   const endLook = (e: PointerEvent) => {
     if (e.pointerId !== lookPointerId) return;
     lookPointerId = null;
-    // Quick short tap on viewport places/interacts cleanly
     if (totalDrag < 8 && performance.now() - downTime < 220 && !engine.paused) {
       engine.performUseOrPlace();
     }
@@ -100,7 +89,7 @@ export function bindTouchAndKeyboardControls(
   lookZone.addEventListener('pointerup', endLook);
   lookZone.addEventListener('pointercancel', endLook);
 
-  // Desktop keyboard fallback
+  // Keyboard fallback
   const keys = new Set<string>();
   const syncKeys = () => {
     let mx = 0;
@@ -126,7 +115,6 @@ export function bindTouchAndKeyboardControls(
     if (e.code === 'KeyE') engine.performUseOrPlace();
     if (e.code === 'KeyQ') engine.performBreak();
     if (e.code === 'KeyV') engine.toggleVehicleMount();
-    if (e.code === 'KeyF') engine.toggleFlight();
     if (e.code.startsWith('Digit')) {
       const n = Number(e.code.replace('Digit', '')) - 1;
       if (n >= 0 && n < 9) engine.selectHotbarSlot(n);
