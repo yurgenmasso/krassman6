@@ -1,4 +1,14 @@
-import { ArmorTier, BlockId, HotbarItem, StatusEffectId, ToolId } from '../types';
+import {
+  ArmorTier,
+  BlockId,
+  BucketId,
+  CropSeedId,
+  FoodId,
+  HotbarItem,
+  ShotgunId,
+  StatusEffectId,
+  ToolId,
+} from '../types';
 
 export interface BlockMeta {
   id: BlockId;
@@ -11,17 +21,28 @@ export interface BlockMeta {
   radioactive?: boolean;
   flammable?: boolean;
   cold?: boolean;
+  blocksRadiation?: boolean;
+  blocksShockwave?: boolean;
+  isLeaf?: boolean;
+  isCrop?: boolean;
 }
 
 export const BLOCK_CATALOG: Record<BlockId, BlockMeta> = {
   [BlockId.Air]: { id: BlockId.Air, name: 'Aire', color: '#000000' },
   [BlockId.Grass]: { id: BlockId.Grass, name: 'Pasto', color: '#4ade80' },
+  [BlockId.IrradiatedGrass]: { id: BlockId.IrradiatedGrass, name: 'Pasto Radiactivo', color: '#ca8a04' },
   [BlockId.Dirt]: { id: BlockId.Dirt, name: 'Tierra', color: '#854d0e' },
+  [BlockId.Farmland]: { id: BlockId.Farmland, name: 'Tierra Cultivo', color: '#5c2e0e' },
   [BlockId.Stone]: { id: BlockId.Stone, name: 'Piedra', color: '#94a3b8' },
   [BlockId.Cobble]: { id: BlockId.Cobble, name: 'Adoquín', color: '#64748b' },
-  [BlockId.Wood]: { id: BlockId.Wood, name: 'Madera', color: '#78350f' },
+  [BlockId.Wood]: { id: BlockId.Wood, name: 'Madera Roble', color: '#78350f' },
+  [BlockId.PineWood]: { id: BlockId.PineWood, name: 'Madera Pino', color: '#451a03' },
+  [BlockId.PalmWood]: { id: BlockId.PalmWood, name: 'Madera Palmera', color: '#a16207' },
   [BlockId.Planks]: { id: BlockId.Planks, name: 'Tablones', color: '#d97706' },
-  [BlockId.Leaves]: { id: BlockId.Leaves, name: 'Hojas', color: '#16a34a' },
+  [BlockId.Leaves]: { id: BlockId.Leaves, name: 'Hojas Roble', color: '#16a34a', isLeaf: true },
+  [BlockId.AppleLeaves]: { id: BlockId.AppleLeaves, name: 'Hojas de Manzano', color: '#22c55e', isLeaf: true },
+  [BlockId.PineLeaves]: { id: BlockId.PineLeaves, name: 'Hojas Pino', color: '#115e59', isLeaf: true },
+  [BlockId.PalmLeaves]: { id: BlockId.PalmLeaves, name: 'Hojas Palmera', color: '#65a30d', isLeaf: true },
   [BlockId.Sand]: { id: BlockId.Sand, name: 'Arena', color: '#fde047' },
   [BlockId.Snow]: { id: BlockId.Snow, name: 'Nieve', color: '#f8fafc', cold: true },
   [BlockId.Ice]: { id: BlockId.Ice, name: 'Hielo', color: '#93c5fd', transparent: true, cold: true },
@@ -31,12 +52,42 @@ export const BLOCK_CATALOG: Record<BlockId, BlockMeta> = {
   [BlockId.DoorOpen]: { id: BlockId.DoorOpen, name: 'Puerta Abierta', color: '#b45309', transparent: true, walkThrough: true },
   [BlockId.Fence]: { id: BlockId.Fence, name: 'Valla', color: '#b45309', transparent: true },
   [BlockId.Stairs]: { id: BlockId.Stairs, name: 'Escalera', color: '#94a3b8' },
-  [BlockId.TorchBlock]: { id: BlockId.TorchBlock, name: 'Antorcha / Luz', color: '#fef08a', emissive: true },
+  [BlockId.TorchBlock]: { id: BlockId.TorchBlock, name: 'Lámpara / Luz', color: '#fef08a', emissive: true },
   [BlockId.Asphalt]: { id: BlockId.Asphalt, name: 'Asfalto', color: '#1e293b' },
-  [BlockId.VaultWall]: { id: BlockId.VaultWall, name: 'Acero Refugio', color: '#475569' },
-  [BlockId.VaultRusted]: { id: BlockId.VaultRusted, name: 'Acero Oxidado', color: '#7c2d12' },
+  [BlockId.CityCyan]: { id: BlockId.CityCyan, name: 'Hormigón Azul', color: '#0284c7' },
+  [BlockId.CityTerracotta]: { id: BlockId.CityTerracotta, name: 'Hormigón Terracota', color: '#ea580c' },
+  [BlockId.CityWhite]: { id: BlockId.CityWhite, name: 'Hormigón Blanco', color: '#f1f5f9' },
   [BlockId.FlowerRed]: { id: BlockId.FlowerRed, name: 'Flor', color: '#f43f5e', transparent: true, walkThrough: true },
-  // 7 Mandatory Minerals (Ores)
+
+  // Vault Iron & Lead Shielded Blocks
+  [BlockId.VaultWall]: {
+    id: BlockId.VaultWall,
+    name: 'Muro Refugio (Hierro/Plomo)',
+    color: '#475569',
+    blocksRadiation: true,
+    blocksShockwave: true,
+  },
+  [BlockId.VaultFloor]: {
+    id: BlockId.VaultFloor,
+    name: 'Piso Refugio (Hierro/Plomo)',
+    color: '#334155',
+    blocksRadiation: true,
+    blocksShockwave: true,
+  },
+  [BlockId.VaultRusted]: {
+    id: BlockId.VaultRusted,
+    name: 'Muro Refugio Oxidado',
+    color: '#7c2d12',
+  },
+  [BlockId.SiloHatch]: {
+    id: BlockId.SiloHatch,
+    name: 'Escotilla de Silo',
+    color: '#ca8a04',
+    blocksRadiation: true,
+    blocksShockwave: true,
+  },
+
+  // 7 Minerals (Ores)
   [BlockId.UraniumOre]: { id: BlockId.UraniumOre, name: 'Mena Uranio', color: '#84cc16', emissive: true, radioactive: true },
   [BlockId.SaltpeterOre]: { id: BlockId.SaltpeterOre, name: 'Mena Salitre', color: '#fef9c3' },
   [BlockId.IronOre]: { id: BlockId.IronOre, name: 'Mena Hierro', color: '#cbd5e1' },
@@ -44,24 +95,54 @@ export const BLOCK_CATALOG: Record<BlockId, BlockMeta> = {
   [BlockId.GoldOre]: { id: BlockId.GoldOre, name: 'Mena Oro', color: '#facc15' },
   [BlockId.DiamondOre]: { id: BlockId.DiamondOre, name: 'Mena Diamante', color: '#22d3ee' },
   [BlockId.LeadOre]: { id: BlockId.LeadOre, name: 'Mena Plomo', color: '#334155' },
-  // 7 Mandatory Minerals (Blocks)
+
+  // 7 Minerals (Refined Blocks)
   [BlockId.UraniumBlock]: { id: BlockId.UraniumBlock, name: 'Bloque Uranio', color: '#a3e635', emissive: true, radioactive: true },
   [BlockId.SaltpeterBlock]: { id: BlockId.SaltpeterBlock, name: 'Bloque Salitre', color: '#fef08a' },
-  [BlockId.IronBlock]: { id: BlockId.IronBlock, name: 'Bloque Hierro', color: '#e2e8f0' },
+  [BlockId.IronBlock]: { id: BlockId.IronBlock, name: 'Bloque Hierro', color: '#e2e8f0', blocksShockwave: true },
   [BlockId.CoalBlock]: { id: BlockId.CoalBlock, name: 'Bloque Carbón', color: '#0f172a' },
   [BlockId.GoldBlock]: { id: BlockId.GoldBlock, name: 'Bloque Oro', color: '#facc15' },
   [BlockId.DiamondBlock]: { id: BlockId.DiamondBlock, name: 'Bloque Diamante', color: '#22d3ee' },
-  [BlockId.LeadBlock]: { id: BlockId.LeadBlock, name: 'Bloque Plomo', color: '#334155' },
-  // 5 Mandatory Liquids
+  [BlockId.LeadBlock]: {
+    id: BlockId.LeadBlock,
+    name: 'Bloque Plomo',
+    color: '#334155',
+    blocksRadiation: true,
+    blocksShockwave: true,
+  },
+
+  // 8 Liquids
   [BlockId.Water]: { id: BlockId.Water, name: 'Agua', color: '#38bdf8', transparent: true, liquid: true, walkThrough: true },
+  [BlockId.PoisonLiquid]: { id: BlockId.PoisonLiquid, name: 'Veneno Líquido', color: '#16a34a', transparent: true, liquid: true, walkThrough: true },
+  [BlockId.RadioactiveLiquid]: { id: BlockId.RadioactiveLiquid, name: 'Sustancia Radiactiva', color: '#84cc16', emissive: true, liquid: true, walkThrough: true, radioactive: true },
   [BlockId.Lava]: { id: BlockId.Lava, name: 'Lava', color: '#f97316', emissive: true, liquid: true, walkThrough: true },
+  [BlockId.MilkLiquid]: { id: BlockId.MilkLiquid, name: 'Leche', color: '#f8fafc', transparent: true, liquid: true, walkThrough: true },
   [BlockId.Oil]: { id: BlockId.Oil, name: 'Petróleo', color: '#111827', transparent: true, liquid: true, walkThrough: true, flammable: true },
   [BlockId.Gasoline]: { id: BlockId.Gasoline, name: 'Gasolina', color: '#fbbf24', transparent: true, liquid: true, walkThrough: true, flammable: true },
-  [BlockId.AppleJuice]: { id: BlockId.AppleJuice, name: 'Jugo Manzana', color: '#f59e0b', transparent: true, liquid: true, walkThrough: true },
+  [BlockId.AppleJuice]: { id: BlockId.AppleJuice, name: 'Jugo de Manzana', color: '#f59e0b', transparent: true, liquid: true, walkThrough: true },
+
+  // 5 Growing Crops
+  [BlockId.CropWheat1]: { id: BlockId.CropWheat1, name: 'Trigo (Brote)', color: '#84cc16', transparent: true, walkThrough: true, isCrop: true },
+  [BlockId.CropWheat2]: { id: BlockId.CropWheat2, name: 'Trigo (Creciendo)', color: '#a3e635', transparent: true, walkThrough: true, isCrop: true },
+  [BlockId.CropWheat3]: { id: BlockId.CropWheat3, name: 'Trigo Maduro', color: '#eab308', transparent: true, walkThrough: true, isCrop: true },
+  [BlockId.CropBeet1]: { id: BlockId.CropBeet1, name: 'Remolacha (Brote)', color: '#4ade80', transparent: true, walkThrough: true, isCrop: true },
+  [BlockId.CropBeet2]: { id: BlockId.CropBeet2, name: 'Remolacha (Media)', color: '#22c55e', transparent: true, walkThrough: true, isCrop: true },
+  [BlockId.CropBeet3]: { id: BlockId.CropBeet3, name: 'Remolacha Madura', color: '#be123c', transparent: true, walkThrough: true, isCrop: true },
+  [BlockId.CropCarrot1]: { id: BlockId.CropCarrot1, name: 'Zanahoria (Brote)', color: '#4ade80', transparent: true, walkThrough: true, isCrop: true },
+  [BlockId.CropCarrot2]: { id: BlockId.CropCarrot2, name: 'Zanahoria (Media)', color: '#22c55e', transparent: true, walkThrough: true, isCrop: true },
+  [BlockId.CropCarrot3]: { id: BlockId.CropCarrot3, name: 'Zanahoria Madura', color: '#f97316', transparent: true, walkThrough: true, isCrop: true },
+  [BlockId.CropMelon1]: { id: BlockId.CropMelon1, name: 'Sandía (Brote)', color: '#4ade80', transparent: true, walkThrough: true, isCrop: true },
+  [BlockId.CropMelon2]: { id: BlockId.CropMelon2, name: 'Sandía (Media)', color: '#16a34a', transparent: true, walkThrough: true, isCrop: true },
+  [BlockId.CropMelon3]: { id: BlockId.CropMelon3, name: 'Sandía Madura', color: '#15803d', isCrop: true },
+  [BlockId.CropPumpkin1]: { id: BlockId.CropPumpkin1, name: 'Calabaza (Brote)', color: '#4ade80', transparent: true, walkThrough: true, isCrop: true },
+  [BlockId.CropPumpkin2]: { id: BlockId.CropPumpkin2, name: 'Calabaza (Media)', color: '#65a30d', transparent: true, walkThrough: true, isCrop: true },
+  [BlockId.CropPumpkin3]: { id: BlockId.CropPumpkin3, name: 'Calabaza Madura', color: '#ea580c', isCrop: true },
+
   // Explosives
   [BlockId.TNT]: { id: BlockId.TNT, name: 'TNT', color: '#dc2626' },
-  [BlockId.NukeBomb]: { id: BlockId.NukeBomb, name: 'Bomba Nuclear', color: '#eab308' },
-  // Custom Kid-Drawn Blocks
+  [BlockId.NukeBomb]: { id: BlockId.NukeBomb, name: 'Bomba Nuclear (Remota)', color: '#eab308' },
+
+  // 20 Custom Kid-Drawn Blocks
   [BlockId.Custom1]: { id: BlockId.Custom1, name: 'Mi Bloque 1', color: '#38bdf8' },
   [BlockId.Custom2]: { id: BlockId.Custom2, name: 'Mi Bloque 2', color: '#f472b6' },
   [BlockId.Custom3]: { id: BlockId.Custom3, name: 'Mi Bloque 3', color: '#a3e635' },
@@ -70,15 +151,31 @@ export const BLOCK_CATALOG: Record<BlockId, BlockMeta> = {
   [BlockId.Custom6]: { id: BlockId.Custom6, name: 'Mi Bloque 6', color: '#facc15' },
   [BlockId.Custom7]: { id: BlockId.Custom7, name: 'Mi Bloque 7', color: '#2dd4bf' },
   [BlockId.Custom8]: { id: BlockId.Custom8, name: 'Mi Bloque 8', color: '#f87171' },
+  [BlockId.Custom9]: { id: BlockId.Custom9, name: 'Mi Bloque 9', color: '#60a5fa' },
+  [BlockId.Custom10]: { id: BlockId.Custom10, name: 'Mi Bloque 10', color: '#34d399' },
+  [BlockId.Custom11]: { id: BlockId.Custom11, name: 'Mi Bloque 11', color: '#fbbf24' },
+  [BlockId.Custom12]: { id: BlockId.Custom12, name: 'Mi Bloque 12', color: '#a78bfa' },
+  [BlockId.Custom13]: { id: BlockId.Custom13, name: 'Mi Bloque 13', color: '#fb7185' },
+  [BlockId.Custom14]: { id: BlockId.Custom14, name: 'Mi Bloque 14', color: '#22d3ee' },
+  [BlockId.Custom15]: { id: BlockId.Custom15, name: 'Mi Bloque 15', color: '#84cc16' },
+  [BlockId.Custom16]: { id: BlockId.Custom16, name: 'Mi Bloque 16', color: '#f97316' },
+  [BlockId.Custom17]: { id: BlockId.Custom17, name: 'Mi Bloque 17', color: '#e879f9' },
+  [BlockId.Custom18]: { id: BlockId.Custom18, name: 'Mi Bloque 18', color: '#94a3b8' },
+  [BlockId.Custom19]: { id: BlockId.Custom19, name: 'Mi Bloque 19', color: '#fde047' },
+  [BlockId.Custom20]: { id: BlockId.Custom20, name: 'Mi Bloque 20', color: '#4ade80' },
 };
 
 export const BASIC_BLOCKS: BlockId[] = [
   BlockId.Grass,
   BlockId.Dirt,
+  BlockId.Farmland,
   BlockId.Stone,
   BlockId.Cobble,
   BlockId.Wood,
+  BlockId.PineWood,
+  BlockId.PalmWood,
   BlockId.Planks,
+  BlockId.AppleLeaves,
   BlockId.Brick,
   BlockId.Sand,
   BlockId.Snow,
@@ -89,8 +186,13 @@ export const BASIC_BLOCKS: BlockId[] = [
   BlockId.Stairs,
   BlockId.TorchBlock,
   BlockId.Asphalt,
+  BlockId.CityCyan,
+  BlockId.CityTerracotta,
+  BlockId.CityWhite,
   BlockId.VaultWall,
+  BlockId.VaultFloor,
   BlockId.VaultRusted,
+  BlockId.SiloHatch,
 ];
 
 export const MINERAL_BLOCKS: BlockId[] = [
@@ -110,19 +212,125 @@ export const MINERAL_BLOCKS: BlockId[] = [
   BlockId.LeadBlock,
 ];
 
-export const LIQUID_BLOCKS: BlockId[] = [
-  BlockId.Water,
-  BlockId.Lava,
-  BlockId.Oil,
-  BlockId.Gasoline,
-  BlockId.AppleJuice,
+// 8 Liquids in Buckets!
+export const BUCKET_ITEMS: Array<{
+  id: BucketId;
+  name: string;
+  icon: string;
+  liquidBlock?: BlockId;
+  hint: string;
+}> = [
+  { id: 'cubo_vacio', name: 'Cubo Vacío', icon: '🪣', hint: 'Recoge líquidos u ordeña vacas para obtener leche' },
+  { id: 'cubo_agua', name: 'Cubo de Agua', icon: '💧', liquidBlock: BlockId.Water, hint: 'Agua limpia para nadar, regar o apagar fuego' },
+  { id: 'cubo_veneno', name: 'Cubo de Veneno', icon: '☠️', liquidBlock: BlockId.PoisonLiquid, hint: 'Líquido tóxico que aplica efecto Veneno' },
+  { id: 'cubo_radiactivo', name: 'Cubo Radiactivo', icon: '☢️', liquidBlock: BlockId.RadioactiveLiquid, hint: 'Sustancia verde luminosa: irradia, seca hojas y amarillea el pasto' },
+  { id: 'cubo_lava', name: 'Cubo de Lava', icon: '🌋', liquidBlock: BlockId.Lava, hint: 'Lava ardiente luminosa (provoca Quemaduras)' },
+  { id: 'cubo_leche', name: 'Cubo de Leche', icon: '🥛', liquidBlock: BlockId.MilkLiquid, hint: 'Se obtiene de vacas; bébelo para limpiar efectos negativos' },
+  { id: 'cubo_petroleo', name: 'Cubo de Petróleo', icon: '🛢️', liquidBlock: BlockId.Oil, hint: 'Viscoso e inflamable' },
+  { id: 'cubo_gasolina', name: 'Cubo de Gasolina', icon: '⛽', liquidBlock: BlockId.Gasoline, hint: 'Combustible de vehículos y altamente explosivo' },
+  { id: 'beber_jugo', name: 'Jugo de Manzana', icon: '🧃', liquidBlock: BlockId.AppleJuice, hint: 'Bébelo para recuperar Hambre y Vida o viértelo como líquido' },
+];
+
+export const SHOTGUN_CATALOG: Record<
+  ShotgunId,
+  { id: ShotgunId; name: string; icon: string; damage: number; pellets: number; cooldown: number; color: number; barrelLen: number; hint: string }
+> = {
+  escopeta_corredera: {
+    id: 'escopeta_corredera',
+    name: 'Escopeta de Corredera',
+    icon: '🔫',
+    damage: 34,
+    pellets: 5,
+    cooldown: 0.75,
+    color: 0x475569,
+    barrelLen: 0.78,
+    hint: 'Clásica escopeta de bombeo con guardamanos de madera',
+  },
+  escopeta_doble: {
+    id: 'escopeta_doble',
+    name: 'Escopeta Doble Cañón',
+    icon: '💥',
+    damage: 48,
+    pellets: 7,
+    cooldown: 0.95,
+    color: 0x78350f,
+    barrelLen: 0.72,
+    hint: 'Doble cañón paralelo de alto impacto cercano',
+  },
+  escopeta_tactica: {
+    id: 'escopeta_tactica',
+    name: 'Escopeta Táctica Militar',
+    icon: '🎯',
+    damage: 40,
+    pellets: 6,
+    cooldown: 0.52,
+    color: 0x1e293b,
+    barrelLen: 0.84,
+    hint: 'Semiautomática militar con mira y riel táctico',
+  },
+  escopeta_pesada: {
+    id: 'escopeta_pesada',
+    name: 'Escopeta Pesada Tambor',
+    icon: '🔥',
+    damage: 55,
+    pellets: 8,
+    cooldown: 0.65,
+    color: 0x334155,
+    barrelLen: 0.9,
+    hint: 'Escopeta pesada de combate con cargador de tambor',
+  },
+};
+
+export const CROP_SEEDS: Array<{
+  id: CropSeedId;
+  name: string;
+  icon: string;
+  stage1Block?: BlockId;
+  hint: string;
+}> = [
+  { id: 'brote_manzana', name: 'Árbol de Manzana (Brote)', icon: '🌳', hint: 'Planta un Árbol de Manzana completo que da manzanas' },
+  { id: 'semilla_trigo', name: 'Semillas de Trigo', icon: '🌾', stage1Block: BlockId.CropWheat1, hint: 'Crece en 3 etapas hasta Trigo maduro' },
+  { id: 'semilla_remolacha', name: 'Semillas de Remolacha', icon: '🫐', stage1Block: BlockId.CropBeet1, hint: 'Crece en 3 etapas hasta Remolacha' },
+  { id: 'semilla_zanahoria', name: 'Zanahoria de Siembra', icon: '🥕', stage1Block: BlockId.CropCarrot1, hint: 'Crece en 3 etapas hasta Zanahorias' },
+  { id: 'semilla_sandia', name: 'Semillas de Sandía', icon: '🍉', stage1Block: BlockId.CropMelon1, hint: 'Produce bloques enteros de Sandía' },
+  { id: 'semilla_calabaza', name: 'Semillas de Calabaza', icon: '🎃', stage1Block: BlockId.CropPumpkin1, hint: 'Produce bloques enteros de Calabaza' },
+];
+
+export const FOOD_ITEMS: Array<{ id: FoodId; name: string; icon: string; hunger: number; hp: number }> = [
+  { id: 'manzana', name: 'Manzana Roja', icon: '🍎', hunger: 22, hp: 12 },
+  { id: 'pan', name: 'Pan de Trigo', icon: '🍞', hunger: 32, hp: 18 },
+  { id: 'trigo_item', name: 'Trigo Cosechado', icon: '🌾', hunger: 10, hp: 5 },
+  { id: 'remolacha_item', name: 'Remolacha', icon: ' beetroot' === ' beetroot' ? '🟣' : '🟣', hunger: 18, hp: 10 },
+  { id: 'zanahoria_item', name: 'Zanahoria', icon: '🥕', hunger: 20, hp: 12 },
+  { id: 'sandia_item', name: 'Rodaja de Sandía', icon: '🍉', hunger: 24, hp: 14 },
+  { id: 'calabaza_item', name: 'Calabaza Asada', icon: '🎃', hunger: 26, hp: 15 },
 ];
 
 export const TOOLS_CATALOG: Array<{ id: ToolId; name: string; icon: string; hint: string }> = [
-  { id: 'pico_hierro', name: 'Pico de Hierro', icon: '⛏️', hint: 'Rompe bloques y minerales rápido' },
-  { id: 'espada_acero', name: 'Espada de Acero', icon: '🗡️', hint: 'Defensa cuerpo a cuerpo' },
-  { id: 'beber_jugo', name: 'Beber Jugo Manzana', icon: '🧃', hint: 'Recupera Hambre y Vida al instante' },
+  { id: 'pico_hierro', name: 'Pico de Hierro', icon: '⛏️', hint: 'Extrae piedra y los 7 minerales' },
+  { id: 'hacha_hierro', name: 'Hacha de Hierro', icon: '🪓', hint: 'Corta madera y árboles rápido' },
+  { id: 'palo', name: 'Palo de Madera', icon: '🥢', hint: 'Material básico para herramientas y armas' },
+  {
+    id: 'detonador_nuclear',
+    name: 'Detonador Nuclear',
+    icon: '📟',
+    hint: 'Caja metálica con antena roja y botón rojo: detona remotamente bombas nucleares',
+  },
 ];
+
+export function getToolMeta(id: ToolId): { name: string; icon: string; hint: string } {
+  const t = TOOLS_CATALOG.find((x) => x.id === id);
+  if (t) return t;
+  const b = BUCKET_ITEMS.find((x) => x.id === id);
+  if (b) return b;
+  const s = SHOTGUN_CATALOG[id as ShotgunId];
+  if (s) return s;
+  const c = CROP_SEEDS.find((x) => x.id === id);
+  if (c) return c;
+  const f = FOOD_ITEMS.find((x) => x.id === id);
+  if (f) return { name: f.name, icon: f.icon, hint: `+${f.hunger} Hambre, +${f.hp} Vida` };
+  return { name: id, icon: '🔧', hint: '' };
+}
 
 export const ARMOR_TIERS: Record<ArmorTier, { name: string; color: string; antiRad?: boolean }> = {
   none: { name: 'Sin', color: '#64748b' },
@@ -137,46 +345,25 @@ export const STATUS_EFFECT_META: Record<
   StatusEffectId,
   { name: string; icon: string; color: string; borderGlow: string }
 > = {
-  radiacion: {
-    name: 'Radiación',
-    icon: '☢️',
-    color: '#84cc16',
-    borderGlow: 'rgba(132, 204, 22, 0.45)',
-  },
-  veneno: {
-    name: 'Veneno',
-    icon: '☠️',
-    color: '#22c55e',
-    borderGlow: 'rgba(34, 197, 94, 0.42)',
-  },
-  hambre: {
-    name: 'Hambre',
-    icon: '🍗',
-    color: '#d97706',
-    borderGlow: 'rgba(217, 119, 6, 0.35)',
-  },
-  hielo: {
-    name: 'Congelación',
-    icon: '❄️',
-    color: '#38bdf8',
-    borderGlow: 'rgba(56, 189, 248, 0.48)',
-  },
-  quemaduras: {
-    name: 'Quemaduras',
-    icon: '🔥',
-    color: '#f97316',
-    borderGlow: 'rgba(249, 115, 22, 0.5)',
-  },
+  radiacion: { name: 'Radiación', icon: '☢️', color: '#84cc16', borderGlow: 'rgba(163, 230, 53, 0.48)' },
+  veneno: { name: 'Veneno', icon: '☠️', color: '#22c55e', borderGlow: 'rgba(34, 197, 94, 0.45)' },
+  hambre: { name: 'Hambre', icon: '🍗', color: '#d97706', borderGlow: 'rgba(217, 119, 6, 0.35)' },
+  hielo: { name: 'Congelación', icon: '❄️', color: '#38bdf8', borderGlow: 'rgba(56, 189, 248, 0.48)' },
+  quemaduras: { name: 'Quemaduras', icon: '🔥', color: '#f97316', borderGlow: 'rgba(249, 115, 22, 0.5)' },
 };
 
-export const DEFAULT_HOTBAR: HotbarItem[] = [
-  { kind: 'tool', id: 'pico_hierro', name: 'Pico', icon: '⛏️' },
-  { kind: 'block', id: String(BlockId.Planks), name: 'Tablones', icon: '🪵', blockId: BlockId.Planks },
-  { kind: 'block', id: String(BlockId.Brick), name: 'Ladrillo', icon: '🧱', blockId: BlockId.Brick },
-  { kind: 'block', id: String(BlockId.Glass), name: 'Vidrio', icon: '🪟', blockId: BlockId.Glass },
-  { kind: 'block', id: String(BlockId.UraniumBlock), name: 'Uranio', icon: '☢️', blockId: BlockId.UraniumBlock },
-  { kind: 'block', id: String(BlockId.Oil), name: 'Petróleo', icon: '🛢️', blockId: BlockId.Oil },
-  { kind: 'tool', id: 'beber_jugo', name: 'Jugo Manzana', icon: '🧃' },
-  { kind: 'structure', id: 'puerta_refugio', name: 'Puerta Refugio', icon: '⚙️' },
+export const CREATIVE_DEFAULT_HOTBAR: Array<HotbarItem | null> = [
+  { kind: 'tool', id: 'escopeta_tactica', name: 'Escopeta Táctica', icon: '🎯' },
+  { kind: 'nuke', id: 'bomba_nuclear', name: 'Bomba Nuclear', icon: '☢️' },
+  { kind: 'tool', id: 'detonador_nuclear', name: 'Detonador Nuclear', icon: '📟' },
+  { kind: 'structure', id: 'refugio_subterraneo', name: 'Refugio Fallout', icon: '🛡️' },
+  { kind: 'structure', id: 'silo_nuclear', name: 'Silo Nuclear', icon: '🚀' },
+  { kind: 'vehicle', id: 'avion_nuclear', name: 'Avión Nuclear', icon: '✈️' },
+  { kind: 'tool', id: 'cubo_radiactivo', name: 'Cubo Radiactivo', icon: '☢️' },
+  { kind: 'tool', id: 'beber_jugo', name: 'Jugo de Manzana', icon: '🧃' },
   { kind: 'npc', id: 'militar_moderno', name: 'Militar', icon: '🪖' },
+];
+
+export const SURVIVAL_EMPTY_HOTBAR: Array<HotbarItem | null> = [
+  null, null, null, null, null, null, null, null, null,
 ];

@@ -4,63 +4,149 @@ export type Difficulty = 'pacifico' | 'facil' | 'normal' | 'dificil';
 export enum BlockId {
   Air = 0,
   Grass = 1,
-  Dirt = 2,
-  Stone = 3,
-  Cobble = 4,
-  Wood = 5,
-  Planks = 6,
-  Leaves = 7,
-  Sand = 8,
-  Snow = 9,
-  Ice = 10,
-  Brick = 11,
-  Glass = 12,
-  DoorClosed = 13,
-  DoorOpen = 14,
-  Fence = 15,
-  Stairs = 16,
-  TorchBlock = 17,
-  Asphalt = 18,
-  VaultWall = 19,
-  VaultRusted = 20,
-  FlowerRed = 21,
+  IrradiatedGrass = 2,
+  Dirt = 3,
+  Farmland = 4,
+  Stone = 5,
+  Cobble = 6,
+  Wood = 7,
+  PineWood = 8,
+  PalmWood = 9,
+  Planks = 10,
+  Leaves = 11,
+  AppleLeaves = 12,
+  PineLeaves = 13,
+  PalmLeaves = 14,
+  Sand = 15,
+  Snow = 16,
+  Ice = 17,
+  Brick = 18,
+  Glass = 19,
+  DoorClosed = 20,
+  DoorOpen = 21,
+  Fence = 22,
+  Stairs = 23,
+  TorchBlock = 24,
+  Asphalt = 25,
+  CityCyan = 26,
+  CityTerracotta = 27,
+  CityWhite = 28,
+  FlowerRed = 29,
+  // Fallout Vault Blocks (Iron & Lead: blocksRadiation & blocksShockwave)
+  VaultWall = 30,
+  VaultFloor = 31,
+  VaultRusted = 32,
+  SiloHatch = 33,
   // 7 Mandatory Minerals (Ores)
-  UraniumOre = 22,
-  SaltpeterOre = 23,
-  IronOre = 24,
-  CoalOre = 25,
-  GoldOre = 26,
-  DiamondOre = 27,
-  LeadOre = 28,
+  UraniumOre = 34,
+  SaltpeterOre = 35,
+  IronOre = 36,
+  CoalOre = 37,
+  GoldOre = 38,
+  DiamondOre = 39,
+  LeadOre = 40,
   // 7 Mandatory Minerals (Refined Blocks)
-  UraniumBlock = 29,
-  SaltpeterBlock = 30,
-  IronBlock = 31,
-  CoalBlock = 32,
-  GoldBlock = 33,
-  DiamondBlock = 34,
-  LeadBlock = 35,
-  // 5 Mandatory Liquids
-  Water = 36,
-  Lava = 37,
-  Oil = 38,
-  Gasoline = 39,
-  AppleJuice = 40,
+  UraniumBlock = 41,
+  SaltpeterBlock = 42,
+  IronBlock = 43,
+  CoalBlock = 44,
+  GoldBlock = 45,
+  DiamondBlock = 46,
+  LeadBlock = 47,
+  // 8 Liquids
+  Water = 48,
+  PoisonLiquid = 49,
+  RadioactiveLiquid = 50,
+  Lava = 51,
+  MilkLiquid = 52,
+  Oil = 53,
+  Gasoline = 54,
+  AppleJuice = 55,
+  // 5 Growing & Harvestable Crops (Sprout, Mid, Ripe)
+  CropWheat1 = 56,
+  CropWheat2 = 57,
+  CropWheat3 = 58,
+  CropBeet1 = 59,
+  CropBeet2 = 60,
+  CropBeet3 = 61,
+  CropCarrot1 = 62,
+  CropCarrot2 = 63,
+  CropCarrot3 = 64,
+  CropMelon1 = 65,
+  CropMelon2 = 66,
+  CropMelon3 = 67,
+  CropPumpkin1 = 68,
+  CropPumpkin2 = 69,
+  CropPumpkin3 = 70,
   // Explosives
-  TNT = 41,
-  NukeBomb = 42,
-  // Custom Kid-Drawn 16x16 Blocks (8 slots)
-  Custom1 = 43,
-  Custom2 = 44,
-  Custom3 = 45,
-  Custom4 = 46,
-  Custom5 = 47,
-  Custom6 = 48,
-  Custom7 = 49,
-  Custom8 = 50,
+  TNT = 71,
+  NukeBomb = 72,
+  // 20 Custom Kid-Drawn 16x16 Blocks (73..92)
+  Custom1 = 73,
+  Custom2 = 74,
+  Custom3 = 75,
+  Custom4 = 76,
+  Custom5 = 77,
+  Custom6 = 78,
+  Custom7 = 79,
+  Custom8 = 80,
+  Custom9 = 81,
+  Custom10 = 82,
+  Custom11 = 83,
+  Custom12 = 84,
+  Custom13 = 85,
+  Custom14 = 86,
+  Custom15 = 87,
+  Custom16 = 88,
+  Custom17 = 89,
+  Custom18 = 90,
+  Custom19 = 91,
+  Custom20 = 92,
 }
 
-export type ToolId = 'pico_hierro' | 'espada_acero' | 'beber_jugo';
+export type ShotgunId =
+  | 'escopeta_corredera'
+  | 'escopeta_doble'
+  | 'escopeta_tactica'
+  | 'escopeta_pesada';
+
+export type BucketId =
+  | 'cubo_vacio'
+  | 'cubo_agua'
+  | 'cubo_veneno'
+  | 'cubo_radiactivo'
+  | 'cubo_lava'
+  | 'cubo_leche'
+  | 'cubo_petroleo'
+  | 'cubo_gasolina'
+  | 'beber_jugo';
+
+export type CropSeedId =
+  | 'semilla_trigo'
+  | 'semilla_remolacha'
+  | 'semilla_zanahoria'
+  | 'semilla_sandia'
+  | 'semilla_calabaza'
+  | 'brote_manzana';
+
+export type FoodId =
+  | 'manzana'
+  | 'pan'
+  | 'trigo_item'
+  | 'remolacha_item'
+  | 'zanahoria_item'
+  | 'sandia_item'
+  | 'calabaza_item';
+
+export type ToolId =
+  | 'pico_hierro'
+  | 'hacha_hierro'
+  | 'palo'
+  | 'detonador_nuclear'
+  | ShotgunId
+  | BucketId
+  | CropSeedId
+  | FoodId;
 
 export type FurnitureId =
   | 'cama'
@@ -71,23 +157,45 @@ export type FurnitureId =
   | 'cofre'
   | 'televisor'
   | 'consola_videojuegos'
-  | 'consola_control';
+  | 'consola_control'
+  | 'consola_silo'
+  | 'mesa_trabajo'
+  | 'mesa_ingenieria';
 
-export type VehicleId = 'carro_urbano' | 'super_car' | 'avion';
+export type VehicleId =
+  | 'carro_urbano'
+  | 'carro_deportivo'
+  | 'avion_nuclear'
+  | 'barco_carga'
+  | 'avion_pasajeros';
 
 export type NukeId = 'tnt' | 'bomba_nuclear' | 'misil_nuclear';
 
 export type StructureId =
-  | 'edificio_ciudad'
+  | 'edificio_ciudad_azul'
+  | 'edificio_ciudad_terr'
+  | 'edificio_ciudad_blanco'
   | 'estacion_petrolifera'
   | 'casa_comun'
+  | 'granja_animales'
+  | 'silo_nuclear'
+  | 'arbol_manzana'
   | 'puerta_refugio'
   | 'sala_pasillo'
   | 'sala_control'
   | 'sala_dormitorio'
   | 'sala_generador'
-  | 'refugio_terminado'
+  | 'refugio_subterraneo'
   | 'refugio_abandonado';
+
+export type AnimalId =
+  | 'vaca'
+  | 'cerdo'
+  | 'oveja'
+  | 'gallina'
+  | 'caballo'
+  | 'lobo'
+  | 'conejo';
 
 export type NpcId =
   | 'aldeano_herrero'
@@ -95,25 +203,30 @@ export type NpcId =
   | 'aldeano_bibliotecario'
   | 'aldeano_ciudadano'
   | 'militar_moderno'
-  | 'hostil_mutante';
+  | 'artillero'
+  | 'saqueador'
+  | 'mutante_irradiado';
 
 export type StatusEffectId = 'radiacion' | 'veneno' | 'hambre' | 'hielo' | 'quemaduras';
 
 export interface ActiveStatusEffect {
   id: StatusEffectId;
-  remaining: number; // seconds
+  remaining: number;
   duration: number;
 }
 
 export type InventoryTab =
   | 'basicos'
+  | 'cultivos'
   | 'minerales'
-  | 'liquidos'
+  | 'cubos'
+  | 'armas'
   | 'muebles'
   | 'vehiculos'
-  | 'nucleares'
   | 'edificios'
-  | 'personajes'
+  | 'seres'
+  | 'crafteo_basico'
+  | 'crafteo_avanzado'
   | 'creador';
 
 export type ItemKind =
@@ -123,7 +236,8 @@ export type ItemKind =
   | 'vehicle'
   | 'nuke'
   | 'structure'
-  | 'npc';
+  | 'npc'
+  | 'animal';
 
 export interface HotbarItem {
   kind: ItemKind;
@@ -131,6 +245,7 @@ export interface HotbarItem {
   name: string;
   icon: string;
   blockId?: BlockId;
+  count?: number;
 }
 
 export type ArmorSlot = 'casco' | 'pechera' | 'pantalon' | 'botas';
@@ -144,10 +259,10 @@ export interface ArmorSet {
 }
 
 export interface CustomBlockDef {
-  slot: number;
+  slot: number; // 0..19
   blockId: BlockId;
   name: string;
-  pixels: string[]; // 256 hex colors (16x16)
+  pixels: string[]; // 256 hex colors (16x16 untouched UI!)
 }
 
 export interface PlacedFurnitureRecord {
@@ -161,11 +276,18 @@ export interface PlacedFurnitureRecord {
 
 export interface PlacedVaultDoorRecord {
   id: string;
+  vaultNumber: number;
   x: number;
   y: number;
   z: number;
   rotY: number;
   open: boolean;
+}
+
+export interface LinkedBombRecord {
+  x: number;
+  y: number;
+  z: number;
 }
 
 export interface PlacedNpcRecord {
@@ -174,31 +296,46 @@ export interface PlacedNpcRecord {
   x: number;
   y: number;
   z: number;
+  shotgun?: ShotgunId;
+}
+
+export interface PlacedAnimalRecord {
+  id: string;
+  type: AnimalId;
+  x: number;
+  y: number;
+  z: number;
 }
 
 export interface GameSettings {
   mode: GameMode;
   difficulty: Difficulty;
-  renderDistance: number; // 3..5 chunks
-  volume: number; // 0..1
+  seedText: string;
+  renderDistance: number;
+  volume: number;
+  rainMode: 'auto' | 'on' | 'off';
 }
 
-export interface SaveData101 {
-  version: '1.0.1';
+export interface SaveData200 {
+  version: '2.0.0';
   timestamp: number;
   seed: number;
   settings: GameSettings;
   daysPlayed: number;
   timeOfDay: number;
+  raining: boolean;
   health: number;
   hunger: number;
   playerPos: { x: number; y: number; z: number; yaw: number; pitch: number; flying: boolean };
-  hotbar: HotbarItem[];
+  hotbar: Array<HotbarItem | null>;
+  bag: Record<string, number>;
   activeSlot: number;
   armor: ArmorSet;
   customBlocks: CustomBlockDef[];
   modifiedBlocks: Array<[number, number, number, BlockId]>;
+  linkedBombs: LinkedBombRecord[];
   furniture: PlacedFurnitureRecord[];
   vaultDoors: PlacedVaultDoorRecord[];
   npcs: PlacedNpcRecord[];
+  animals: PlacedAnimalRecord[];
 }

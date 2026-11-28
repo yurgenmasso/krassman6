@@ -1,6 +1,20 @@
 /**
- * Fast deterministic 2D/3D value noise for infinite biome & mineral vein generation.
+ * Deterministic Seed Hashing & 2D/3D Value Noise for Infinite World Generation
  */
+export function seedFromString(input: string): number {
+  const clean = input.trim();
+  if (!clean) return 2002026;
+  if (/^\d+$/.test(clean)) {
+    return (Number(clean) % 2147483645) + 1;
+  }
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < clean.length; i++) {
+    h ^= clean.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return (h % 2147483645) + 1;
+}
+
 export function hash2D(x: number, z: number, seed: number): number {
   let h = Math.imul(x, 374761393) + Math.imul(z, 668265263) + Math.imul(seed, 1442695041);
   h = (h ^ (h >>> 13)) >>> 0;

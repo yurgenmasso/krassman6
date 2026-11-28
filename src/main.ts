@@ -3,18 +3,25 @@ import { KrassmanEngine } from './engine/gameEngine';
 import { GameHUD } from './ui/hud';
 import { InventoryModal } from './ui/inventoryModal';
 import { StartAndPauseMenus } from './ui/startMenu';
+import { TacticalModals } from './ui/tacticalModals';
 
 const gameContainer = document.getElementById('game-container')!;
 const uiRoot = document.getElementById('ui-root')!;
 
 let hud: GameHUD;
+let inventoryModal: InventoryModal;
+let tacticalModals: TacticalModals;
 
 const engine = new KrassmanEngine(gameContainer, {
   onSnapshot: (snap) => hud?.update(snap),
   onToast: (msg) => hud?.showToast(msg),
+  onRequestDetonatorConfirm: (count) => tacticalModals.openDetonatorConfirm(count),
+  onOpenSiloConsole: (siloPos) => tacticalModals.openSiloLaunchConsole(siloPos),
+  onOpenCraftingTab: (tier) => inventoryModal.open(tier === 'basico' ? 'crafteo_basico' : 'crafteo_avanzado'),
 });
 
-const inventoryModal = new InventoryModal(uiRoot, engine);
+inventoryModal = new InventoryModal(uiRoot, engine);
+tacticalModals = new TacticalModals(uiRoot, engine);
 
 const menus = new StartAndPauseMenus(uiRoot, {
   onStartNew: (settings) => engine.startNewWorld(settings),
@@ -41,5 +48,5 @@ hud = new GameHUD(uiRoot, engine, {
   onOpenInventory: () => inventoryModal.open(),
 });
 
-// Show Start Menu for Krassman 1.0.1
+// Show Start Menu for Krassman 2.0.0
 menus.showStartMenu(engine.hasSavedGame(), engine.settings);

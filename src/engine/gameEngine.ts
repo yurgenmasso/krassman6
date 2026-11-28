@@ -1,37 +1,56 @@
 import * as THREE from 'three';
+import { MAX_CUSTOM_BLOCKS } from '../config/version';
 import {
   ActiveStatusEffect,
+  AnimalId,
   ArmorSet,
   ArmorSlot,
   ArmorTier,
   BlockId,
+  BucketId,
+  CropSeedId,
   CustomBlockDef,
+  FoodId,
   FurnitureId,
   GameSettings,
   HotbarItem,
   NpcId,
   NukeId,
+  PlacedAnimalRecord,
   PlacedFurnitureRecord,
   PlacedNpcRecord,
   PlacedVaultDoorRecord,
-  SaveData101,
+  SaveData200,
+  ShotgunId,
   StatusEffectId,
   StructureId,
   ToolId,
   VehicleId,
 } from '../types';
-import { BLOCK_CATALOG, DEFAULT_HOTBAR } from '../data/catalog';
+import {
+  BLOCK_CATALOG,
+  BUCKET_ITEMS,
+  CREATIVE_DEFAULT_HOTBAR,
+  CROP_SEEDS,
+  FOOD_ITEMS,
+  SHOTGUN_CATALOG,
+  SURVIVAL_EMPTY_HOTBAR,
+} from '../data/catalog';
+import { CraftingRecipe } from '../data/crafting';
 import { createVoxelAtlas, VoxelAtlasBundle } from './textures';
+import { AtmosphericSky } from './skySystem';
 import { InfiniteVoxelWorld, WATER_LEVEL } from '../world/infiniteWorld';
+import { seedFromString } from '../world/noise';
 import { stampStructure, STRUCTURE_CATALOG } from '../world/structures';
 import { createFurnitureMesh, FURNITURE_CATALOG } from '../mods/furniture';
 import { createVaultDoor, LiveVaultDoor, updateVaultDoor } from '../mods/vaultDoor';
 import { createVehicleMesh, LiveVehicle, VEHICLE_CATALOG } from '../mods/vehicles';
 import { NUKE_CATALOG, NukeSystem } from '../mods/nukes';
-import { createUprightNpcMesh, LiveNpc, NPC_CATALOG } from '../mods/npcs';
+import { ANIMAL_CATALOG, createAnimalMesh, LiveAnimal } from '../mods/animals';
+import { createUprightHumanNpc, LiveNpc, NPC_CATALOG } from '../mods/npcs';
 import { sfx } from '../audio/sfx';
 
-const SAVE_KEY = 'krassman_1_0_1_save';
+const SAVE_KEY = 'krassman_2_0_0_save';
 
 function disposeObject3D(obj: THREE.Object3D) {
   obj.traverse((child) => {
@@ -49,14 +68,19 @@ export interface EngineSnapshot {
   biome: string;
   loadedChunks: number;
   daysPlayed: number;
+  timeOfDay: number;
   isNight: boolean;
+  raining: boolean;
+  insideSealedVault: boolean;
+  linkedBombCount: number;
   settings: GameSettings;
   health: number;
   hunger: number;
   flying: boolean;
   inLiquid: BlockId | null;
   activeEffects: ActiveStatusEffect[];
-  hotbar: HotbarItem[];
+  hotbar: Array<HotbarItem | null>;
+  bag: Record<string, number>;
   activeSlot: number;
   activeVehicle: LiveVehicle | null;
   nearVehicle: LiveVehicle | null;
@@ -67,6 +91,14 @@ export interface EngineSnapshot {
 export interface EngineCallbacks {
   onSnapshot: (snap: EngineSnapshot) => void;
   onToast: (msg: string) => void;
+  onRequestDetonatorConfirm: (linkedCount: number) => void;
+  onOpenSiloConsole: (siloPos: THREE.Vector3) => void;
+  onOpenCraftingTab: (tier: 'basico' | 'avanzado') => void;
+}
+
+interface BulletTracer {
+  line: THREE.Line;
+  age: number;
 }
 
 export class KrassmanEngine {
@@ -74,34 +106,42 @@ export class KrassmanEngine {
   public readonly camera: THREE.PerspectiveCamera;
   public readonly renderer: THREE.WebGLRenderer;
   public readonly atlas: VoxelAtlasBundle;
+  public readonly sky: AtmosphericSky;
   public readonly world: InfiniteVoxelWorld;
 
-  // Settings & Survival Stats
   public settings: GameSettings = {
     mode: 'creativo',
     difficulty: 'normal',
+    seedText: 'FALLOUT-2026',
     renderDistance: 4,
     volume: 0.7,
+    rainMode: 'auto',
   };
+
+  // Exact 3-min day (180s) + 3-min night (180s) = 360s full cycle!
+  public daysPlayed = 1;
+  public timeOfDay = 0.16;
+  public raining = false;
+  private rainWeatherTimer = 75;
+
   public health = 100;
   public hunger = 100;
-  public daysPlayed = 1;
-  public timeOfDay = 0.24;
   public paused = true;
 
   // Player state
   public playerPos = new THREE.Vector3(0.5, 15, 0.5);
   public playerVel = new THREE.Vector3();
-  public yaw = -Math.PI / 2; // facing +X toward NPCs, beach & ocean
-  public pitch = -0.06;
+  public knockbackVel = new THREE.Vector3();
+  public yaw = -Math.PI / 2;
+  public pitch = -0.05;
   public isGrounded = false;
   public flying = false;
   public inLiquid: BlockId | null = null;
   private wasInLiquid = false;
   private bobPhase = 0;
   private bobOffset = 0;
+  private playerShotCooldown = 0;
 
-  // Input state
   public input = {
     moveX: 0,
     moveZ: 0,
@@ -111,31 +151,32 @@ export class KrassmanEngine {
     nitro: false,
   };
 
-  // Inventory, Armor & Custom Blocks
-  public hotbar: HotbarItem[] = DEFAULT_HOTBAR.map((i) => ({ ...i }));
+  // Inventory, Bag, Armor & 20-Slot Custom Blocks
+  public hotbar: Array<HotbarItem | null> = CREATIVE_DEFAULT_HOTBAR.map((i) => (i ? { ...i } : null));
+  public bag: Record<string, number> = {};
   public activeSlot = 0;
   public armor: ArmorSet = { casco: 'none', pechera: 'none', pantalon: 'none', botas: 'none' };
   public customBlocks: CustomBlockDef[] = [];
-
-  // Active Status Effects
   public activeEffects = new Map<StatusEffectId, ActiveStatusEffect>();
 
-  // World Entities
+  // Entities
   private furnitureRecords: PlacedFurnitureRecord[] = [];
   private furnitureMeshes = new Map<string, THREE.Group>();
   private vaultDoors: LiveVaultDoor[] = [];
   private vehicles: LiveVehicle[] = [];
   public activeVehicle: LiveVehicle | null = null;
   private npcs: LiveNpc[] = [];
-  private nukes: NukeSystem;
+  private animals: LiveAnimal[] = [];
+  private tracers: BulletTracer[] = [];
+  public nukes: NukeSystem;
 
-  // Helpers
   private highlightBox: THREE.LineSegments;
   private clock = new THREE.Clock();
   private rafId = 0;
   private hudTimer = 0;
   private saveTimer = 0;
   private envCheckTimer = 0;
+  private cropTickTimer = 0;
   private engineSoundTimer = 0;
   private lastUpTapTime = 0;
 
@@ -144,7 +185,7 @@ export class KrassmanEngine {
       68,
       container.clientWidth / Math.max(1, container.clientHeight),
       0.2,
-      210
+      230
     );
 
     this.renderer = new THREE.WebGLRenderer({
@@ -157,6 +198,9 @@ export class KrassmanEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(this.renderer.domElement);
 
+    this.sky = new AtmosphericSky();
+    this.scene.add(this.sky.group);
+
     this.atlas = createVoxelAtlas();
     this.world = new InfiniteVoxelWorld(
       this.atlas.opaqueMaterial,
@@ -164,9 +208,9 @@ export class KrassmanEngine {
       this.atlas.emissiveMaterial,
       {
         onNaturalFurniture: (type, x, y, z, rotY) => {
-          if (this.furnitureRecords.length < 48) {
+          if (this.furnitureRecords.length < 70) {
             this.restoreFurniture({
-              id: `nf_${Math.floor(x)}_${Math.floor(z)}_${type}`,
+              id: `nf_${Math.floor(x)}_${Math.floor(y)}_${Math.floor(z)}_${type}`,
               type,
               x,
               y,
@@ -175,10 +219,11 @@ export class KrassmanEngine {
             });
           }
         },
-        onNaturalVaultDoor: (x, y, z, rotY) => {
-          if (this.vaultDoors.length < 16) {
+        onNaturalVaultDoor: (vaultNumber, x, y, z, rotY) => {
+          if (this.vaultDoors.length < 20) {
             this.restoreVaultDoor({
               id: `nvd_${Math.floor(x)}_${Math.floor(z)}`,
+              vaultNumber,
               x,
               y,
               z,
@@ -188,8 +233,13 @@ export class KrassmanEngine {
           }
         },
         onNaturalNpc: (type, x, y, z) => {
-          if (this.npcs.length < 24) {
+          if (this.npcs.length < 28) {
             this.spawnNpcInternal(type, new THREE.Vector3(x, y, z));
+          }
+        },
+        onNaturalAnimal: (type, x, y, z) => {
+          if (this.animals.length < 26) {
+            this.spawnAnimalInternal(type, new THREE.Vector3(x, y, z));
           }
         },
       }
@@ -201,9 +251,14 @@ export class KrassmanEngine {
     this.highlightBox.visible = false;
     this.scene.add(this.highlightBox);
 
-    this.nukes = new NukeSystem(this.scene, this.world, (msg) => this.callbacks.onToast(msg));
+    this.nukes = new NukeSystem(
+      this.scene,
+      this.world,
+      (center, r1, r2, r3) => this.handleNuclearBlastEffects(center, r1, r2, r3),
+      (msg) => this.callbacks.onToast(msg)
+    );
 
-    this.updateAtmosphere();
+    this.updateAtmosphere(0.016);
     window.addEventListener('resize', this.handleResize);
     this.startLoop();
   }
@@ -228,9 +283,9 @@ export class KrassmanEngine {
   public applySettings(s: Partial<GameSettings>) {
     this.settings = { ...this.settings, ...s };
     sfx.volume = this.settings.volume;
-    if (this.settings.mode === 'supervivencia') {
-      this.flying = false;
-    }
+    if (this.settings.mode === 'supervivencia') this.flying = false;
+    if (this.settings.rainMode === 'on') this.raining = true;
+    else if (this.settings.rainMode === 'off') this.raining = false;
     this.emitSnapshot();
   }
 
@@ -239,29 +294,48 @@ export class KrassmanEngine {
     this.clearDynamicEntities();
     this.nukes.clearAll();
     this.activeEffects.clear();
-    this.world.reset(Math.floor(Math.random() * 900000) + 100000);
+
+    const numericSeed = seedFromString(settings.seedText);
+    this.world.reset(numericSeed);
     this.world.ensureSpawnChunks(0, 0, Math.min(3, this.settings.renderDistance));
 
     const sy = this.world.getSurfaceY(0, 0);
     this.playerPos.set(0.5, sy, 0.5);
     this.playerVel.set(0, 0, 0);
+    this.knockbackVel.set(0, 0, 0);
     this.yaw = -Math.PI / 2;
-    this.pitch = -0.06;
+    this.pitch = -0.05;
     this.flying = false;
     this.isGrounded = true;
     this.health = 100;
     this.hunger = 100;
     this.daysPlayed = 1;
-    this.timeOfDay = 0.24;
+    this.timeOfDay = 0.15;
+    this.raining = settings.rainMode === 'on';
+    this.rainWeatherTimer = 65;
 
-    // Spawn 1 Villager & 1 Modern Military right ahead in view so the world feels alive immediately!
-    const vY = this.world.getSurfaceY(6, -2);
-    const mY = this.world.getSurfaceY(7, 2);
-    this.spawnNpcInternal('aldeano_herrero', new THREE.Vector3(6.5, vY, -2.5));
-    this.spawnNpcInternal('militar_moderno', new THREE.Vector3(7.5, mY, 2.5));
+    // CRITICAL REQUIREMENT: Survival starts COMPLETELY EMPTY!
+    if (settings.mode === 'supervivencia') {
+      this.hotbar = SURVIVAL_EMPTY_HOTBAR.map(() => null);
+      this.bag = {};
+      this.armor = { casco: 'none', pechera: 'none', pantalon: 'none', botas: 'none' };
+    } else {
+      this.hotbar = CREATIVE_DEFAULT_HOTBAR.map((i) => (i ? { ...i } : null));
+      this.bag = {};
+    }
+    this.activeSlot = 0;
+
+    // Spawn initial upright Villager, Modern Military (with shotgun) & Cow ahead in meadow!
+    this.spawnNpcInternal('aldeano_herrero', new THREE.Vector3(6.5, this.world.getSurfaceY(6, -2), -2.5));
+    this.spawnNpcInternal('militar_moderno', new THREE.Vector3(7.5, this.world.getSurfaceY(7, 2), 2.5));
+    this.spawnAnimalInternal('vaca', new THREE.Vector3(9.5, this.world.getSurfaceY(9, -5), -5.0));
+    this.spawnAnimalInternal('oveja', new THREE.Vector3(11.0, this.world.getSurfaceY(11, -3), -3.0));
+    if (settings.difficulty !== 'pacifico') {
+      this.spawnNpcInternal('saqueador', new THREE.Vector3(21.5, this.world.getSurfaceY(21, 6), 6.5));
+    }
 
     this.paused = false;
-    this.updateAtmosphere();
+    this.updateAtmosphere(0.016);
     this.saveProgress();
     this.emitSnapshot();
   }
@@ -270,18 +344,18 @@ export class KrassmanEngine {
     try {
       const raw = localStorage.getItem(SAVE_KEY);
       if (!raw) return false;
-      const data = JSON.parse(raw) as SaveData101;
-      if (data.version !== '1.0.1') return false;
+      const data = JSON.parse(raw) as SaveData200;
+      if (data.version !== '2.0.0') return false;
 
       this.clearDynamicEntities();
       this.nukes.clearAll();
       this.activeEffects.clear();
 
       this.applySettings({ ...data.settings, ...overrideSettings });
-      this.world.reset(data.seed || 1012026);
+      this.world.reset(data.seed || 2002026);
 
       if (Array.isArray(data.customBlocks)) {
-        this.customBlocks = data.customBlocks;
+        this.customBlocks = data.customBlocks.slice(0, MAX_CUSTOM_BLOCKS);
         for (const cb of this.customBlocks) {
           this.atlas.updateCustomBlockTile(cb);
           BLOCK_CATALOG[cb.blockId].name = cb.name;
@@ -296,30 +370,28 @@ export class KrassmanEngine {
       }
 
       this.world.ensureSpawnChunks(this.playerPos.x, this.playerPos.z, Math.min(3, this.settings.renderDistance));
-      if (Array.isArray(data.modifiedBlocks)) {
-        this.world.applySavedModifications(data.modifiedBlocks);
-      }
+      if (Array.isArray(data.modifiedBlocks)) this.world.applySavedModifications(data.modifiedBlocks);
+      if (Array.isArray(data.linkedBombs)) this.nukes.linkedBombs = data.linkedBombs;
 
       this.daysPlayed = data.daysPlayed || 1;
-      this.timeOfDay = typeof data.timeOfDay === 'number' ? data.timeOfDay : 0.24;
+      this.timeOfDay = typeof data.timeOfDay === 'number' ? data.timeOfDay : 0.16;
+      this.raining = !!data.raining;
       this.health = data.health ?? 100;
       this.hunger = data.hunger ?? 100;
       if (Array.isArray(data.hotbar) && data.hotbar.length === 9) this.hotbar = data.hotbar;
+      this.bag = data.bag || {};
       this.activeSlot = Math.max(0, Math.min(8, data.activeSlot || 0));
       if (data.armor) this.armor = data.armor;
 
-      if (Array.isArray(data.furniture)) {
-        for (const f of data.furniture) this.restoreFurniture(f);
-      }
-      if (Array.isArray(data.vaultDoors)) {
-        for (const vd of data.vaultDoors) this.restoreVaultDoor(vd);
-      }
-      if (Array.isArray(data.npcs)) {
-        for (const n of data.npcs) this.spawnNpcInternal(n.type, new THREE.Vector3(n.x, n.y, n.z), n.id);
-      }
+      if (Array.isArray(data.furniture)) for (const f of data.furniture) this.restoreFurniture(f);
+      if (Array.isArray(data.vaultDoors)) for (const vd of data.vaultDoors) this.restoreVaultDoor(vd);
+      if (Array.isArray(data.npcs))
+        for (const n of data.npcs) this.spawnNpcInternal(n.type, new THREE.Vector3(n.x, n.y, n.z), n.id, n.shotgun);
+      if (Array.isArray(data.animals))
+        for (const a of data.animals) this.spawnAnimalInternal(a.type, new THREE.Vector3(a.x, a.y, a.z), a.id);
 
       this.paused = false;
-      this.updateAtmosphere();
+      this.updateAtmosphere(0.016);
       this.emitSnapshot();
       this.callbacks.onToast('💾 Mundo cargado');
       return true;
@@ -330,13 +402,14 @@ export class KrassmanEngine {
 
   public saveProgress() {
     try {
-      const save: SaveData101 = {
-        version: '1.0.1',
+      const save: SaveData200 = {
+        version: '2.0.0',
         timestamp: Date.now(),
         seed: this.world.seed,
         settings: { ...this.settings },
         daysPlayed: this.daysPlayed,
         timeOfDay: this.timeOfDay,
+        raining: this.raining,
         health: Math.round(this.health),
         hunger: Math.round(this.hunger),
         playerPos: {
@@ -348,10 +421,12 @@ export class KrassmanEngine {
           flying: this.flying,
         },
         hotbar: this.hotbar,
+        bag: this.bag,
         activeSlot: this.activeSlot,
         armor: this.armor,
         customBlocks: this.customBlocks,
         modifiedBlocks: this.world.exportModifications(),
+        linkedBombs: this.nukes.linkedBombs,
         furniture: this.furnitureRecords,
         vaultDoors: this.vaultDoors.map((d) => d.record),
         npcs: this.npcs.map((n) => ({
@@ -360,11 +435,19 @@ export class KrassmanEngine {
           x: n.position.x,
           y: n.position.y,
           z: n.position.z,
+          shotgun: n.shotgun,
+        })),
+        animals: this.animals.map((a) => ({
+          id: a.id,
+          type: a.type,
+          x: a.position.x,
+          y: a.position.y,
+          z: a.position.z,
         })),
       };
       localStorage.setItem(SAVE_KEY, JSON.stringify(save));
     } catch {
-      // Ignore storage quota errors
+      // Ignore quota errors
     }
   }
 
@@ -379,6 +462,49 @@ export class KrassmanEngine {
     this.activeVehicle = null;
     for (const n of this.npcs) { this.scene.remove(n.mesh); disposeObject3D(n.mesh); }
     this.npcs = [];
+    for (const a of this.animals) { this.scene.remove(a.mesh); disposeObject3D(a.mesh); }
+    this.animals = [];
+    for (const tr of this.tracers) { this.scene.remove(tr.line); tr.line.geometry.dispose(); }
+    this.tracers = [];
+  }
+
+  public giveItem(item: HotbarItem, count = 1) {
+    const key = `${item.kind}:${item.id}`;
+    this.bag[key] = (this.bag[key] || 0) + count;
+    // Auto-place in first matching or empty hotbar slot
+    const existing = this.hotbar.findIndex((h) => h && h.kind === item.kind && h.id === item.id);
+    if (existing >= 0) {
+      this.hotbar[existing]!.count = this.bag[key];
+    } else {
+      const emptyIdx = this.hotbar.findIndex((h) => h === null);
+      if (emptyIdx >= 0) {
+        this.hotbar[emptyIdx] = { ...item, count: this.bag[key] };
+      }
+    }
+    this.emitSnapshot();
+  }
+
+  public canCraft(recipe: CraftingRecipe): boolean {
+    if (this.settings.mode === 'creativo') return true;
+    return recipe.ingredients.every((ing) => (this.bag[ing.key] || 0) >= ing.count);
+  }
+
+  public craftRecipe(recipe: CraftingRecipe): boolean {
+    if (!this.canCraft(recipe)) {
+      this.callbacks.onToast('⚠️ Te faltan materiales para fabricar esto');
+      return false;
+    }
+    if (this.settings.mode === 'supervivencia') {
+      for (const ing of recipe.ingredients) {
+        this.bag[ing.key] = Math.max(0, (this.bag[ing.key] || 0) - ing.count);
+      }
+    }
+    this.giveItem(recipe.result, recipe.resultCount);
+    this.equipItemToActiveSlot(recipe.result);
+    sfx.playBuild();
+    this.callbacks.onToast(`🛠️ Fabricado: ${recipe.name}`);
+    this.saveProgress();
+    return true;
   }
 
   public selectHotbarSlot(index: number) {
@@ -403,13 +529,16 @@ export class KrassmanEngine {
     return pieces.filter((p) => p === 'plomo').length >= 2;
   }
 
+  /**
+   * UNTOUCHED Block Creator save logic — ONLY capacity expanded to MAX_CUSTOM_BLOCKS (20)!
+   */
   public saveCustomBlock(name: string, pixels: string[], slotIndex?: number): CustomBlockDef {
     const slot =
       slotIndex !== undefined
-        ? Math.max(0, Math.min(7, slotIndex))
-        : this.customBlocks.length < 8
+        ? Math.max(0, Math.min(MAX_CUSTOM_BLOCKS - 1, slotIndex))
+        : this.customBlocks.length < MAX_CUSTOM_BLOCKS
         ? this.customBlocks.length
-        : 7;
+        : MAX_CUSTOM_BLOCKS - 1;
     const blockId = (BlockId.Custom1 + slot) as BlockId;
     const cleanName = name.trim() || `Mi Bloque ${slot + 1}`;
     const def: CustomBlockDef = { slot, blockId, name: cleanName, pixels: pixels.slice(0, 256) };
@@ -428,12 +557,96 @@ export class KrassmanEngine {
       blockId,
     });
     this.saveProgress();
-    this.callbacks.onToast(`🎨 ¡Bloque "${cleanName}" creado y equipado!`);
+    this.callbacks.onToast(`🎨 ¡Bloque "${cleanName}" (${this.customBlocks.length}/${MAX_CUSTOM_BLOCKS}) guardado!`);
     return def;
   }
 
+  public isInsideSealedShelter(pos: THREE.Vector3): boolean {
+    if (!this.world.hasVaultRoofOverhead(pos.x, pos.y, pos.z)) return false;
+    // Check that any nearby Vault Door is closed!
+    for (const vd of this.vaultDoors) {
+      const d = Math.hypot(vd.record.x - pos.x, vd.record.z - pos.z);
+      if (d < 16 && vd.record.open) return false;
+    }
+    return true;
+  }
+
+  private handleNuclearBlastEffects(center: THREE.Vector3, r1: number, r2: number, r3: number) {
+    // Player check
+    const dp = this.playerPos.distanceTo(center);
+    if (dp <= r3 && !this.isInsideSealedShelter(this.playerPos)) {
+      if (dp <= r1 && this.settings.mode === 'supervivencia') {
+        this.health = 0;
+      } else if (dp <= r2) {
+        this.applyStatusEffect('radiacion', 20);
+        if (this.settings.mode === 'supervivencia') this.health -= 45;
+      }
+      // Ring 3 shockwave pushback!
+      const pushDir = this.playerPos.clone().sub(center).setY(0.35).normalize();
+      this.knockbackVel.copy(pushDir.multiplyScalar(16 * (1 - dp / (r3 + 2))));
+    } else if (dp <= r3) {
+      this.callbacks.onToast('🛡️ ¡El Refugio cerrado bloqueó la onda expansiva y la radiación!');
+    }
+
+    // NPCs in Ring 1 & Ring 2: inside closed shelter = SAFE; outside = some die, others MUTATE!
+    let mutatedCount = 0;
+    for (let i = this.npcs.length - 1; i >= 0; i--) {
+      const n = this.npcs[i];
+      const d = n.position.distanceTo(center);
+      if (d > r3 || this.isInsideSealedShelter(n.position)) continue;
+
+      if (d <= r1) {
+        n.hp = 0;
+      } else if (d <= r2) {
+        if (Math.random() < 0.45) {
+          n.hp = 0; // dies from radiation blast
+        } else if (n.type !== 'mutante_irradiado') {
+          // Mutates into Irradiated Mutant!
+          const oldPos = n.position.clone();
+          this.scene.remove(n.mesh);
+          disposeObject3D(n.mesh);
+          this.npcs.splice(i, 1);
+          this.spawnNpcInternal('mutante_irradiado', oldPos);
+          mutatedCount++;
+        }
+      } else {
+        n.hp -= 20;
+      }
+    }
+    if (mutatedCount > 0) {
+      this.callbacks.onToast(`☢️ ¡${mutatedCount} persona(s) expuesta(s) mutaron por la radiación!`);
+    }
+
+    // Animals in blast
+    for (const a of this.animals) {
+      const d = a.position.distanceTo(center);
+      if (d <= r2 && !this.isInsideSealedShelter(a.position)) a.hp = 0;
+    }
+  }
+
+  public confirmRemoteDetonation() {
+    const count = this.nukes.detonateAllLinkedBombs();
+    if (count > 0) {
+      this.callbacks.onToast(`💥 ¡${count} Bomba(s) Nuclear(es) detonada(s) remotamente!`);
+    }
+    this.emitSnapshot();
+  }
+
+  public launchSiloMissileTo(siloPos: THREE.Vector3, targetX: number, targetZ: number) {
+    const ty = this.world.getSurfaceY(targetX, targetZ);
+    const start = siloPos.clone().add(new THREE.Vector3(0, 1.5, -3));
+    this.nukes.launchMissile(start, new THREE.Vector3(targetX, ty, targetZ));
+  }
+
+  public dropNuclearBombFromPlane() {
+    if (!this.activeVehicle || !this.activeVehicle.meta.canDropNuke) return;
+    const p = this.activeVehicle.position;
+    const sy = this.world.getSurfaceY(p.x, p.z);
+    this.nukes.placeLinkedNuclearBomb(new THREE.Vector3(p.x, sy, p.z));
+  }
+
   public applyStatusEffect(id: StatusEffectId, duration: number) {
-    if (id === 'radiacion' && this.hasAntiRadiationArmor()) return;
+    if (id === 'radiacion' && (this.hasAntiRadiationArmor() || this.isInsideSealedShelter(this.playerPos))) return;
     const existing = this.activeEffects.get(id);
     if (existing) {
       existing.remaining = Math.max(existing.remaining, duration);
@@ -448,7 +661,7 @@ export class KrassmanEngine {
     if (!this.activeVehicle && this.settings.mode === 'creativo' && now - this.lastUpTapTime < 280) {
       this.flying = !this.flying;
       this.playerVel.y = 0;
-      this.callbacks.onToast(this.flying ? '🪽 Modo Vuelo activado' : '👟 Modo Caminar');
+      this.callbacks.onToast(this.flying ? '🪽 Modo Vuelo Ágil activado' : '👟 Modo Tierra');
       this.lastUpTapTime = 0;
       this.emitSnapshot();
     } else {
@@ -458,7 +671,7 @@ export class KrassmanEngine {
 
   public lookBy(dx: number, dy: number) {
     this.yaw -= dx * 0.0052;
-    this.pitch = Math.max(-1.3, Math.min(1.3, this.pitch - dy * 0.0044));
+    this.pitch = Math.max(-1.32, Math.min(1.32, this.pitch - dy * 0.0044));
   }
 
   private getLookDirection(): THREE.Vector3 {
@@ -468,97 +681,114 @@ export class KrassmanEngine {
   }
 
   public performUseOrPlace() {
-    if (this.paused || this.activeVehicle) return;
+    if (this.paused) return;
     sfx.unlock();
+
+    if (this.activeVehicle) {
+      if (this.activeVehicle.meta.canDropNuke) this.dropNuclearBombFromPlane();
+      return;
+    }
 
     const eye = this.playerPos.clone().add(new THREE.Vector3(0, 1.55, 0));
     const dir = this.getLookDirection();
 
-    // 1. Check interactive Vault Gear Door first!
+    // 1. Check interactive Vault Gear Door
     for (const vd of this.vaultDoors) {
-      const doorCenter = new THREE.Vector3(vd.record.x, vd.record.y + 1.5, vd.record.z);
-      const toDoor = doorCenter.clone().sub(eye);
-      if (toDoor.length() < 6.0 && toDoor.normalize().dot(dir) > 0.86) {
+      const dc = new THREE.Vector3(vd.record.x, vd.record.y + 1.6, vd.record.z);
+      const toD = dc.clone().sub(eye);
+      if (toD.length() < 6.5 && toD.normalize().dot(dir) > 0.85) {
         vd.record.open = !vd.record.open;
         sfx.playVaultDoor();
-        this.callbacks.onToast(vd.record.open ? '⚙️ Puerta de Refugio abriéndose...' : '⚙️ Puerta de Refugio cerrándose...');
+        this.callbacks.onToast(
+          vd.record.open
+            ? `⚙️ Refugio ${vd.record.vaultNumber}: Retrayendo y rodando compuerta...`
+            : `⚙️ Refugio ${vd.record.vaultNumber}: Sellando compuerta blindada...`
+        );
         return;
       }
     }
 
-    const hit = this.world.raycast(eye, dir, 8.5);
+    // 2. Check interactive Furniture (Bed, Silo Launch Console, Crafting Tables!)
+    for (const rec of this.furnitureRecords) {
+      const fp = new THREE.Vector3(rec.x, rec.y + 0.7, rec.z);
+      const toF = fp.clone().sub(eye);
+      if (toF.length() < 5.0 && toF.normalize().dot(dir) > 0.88) {
+        if (rec.type === 'cama') {
+          if (this.isNight()) {
+            this.timeOfDay = 0.04; // Sunrise!
+            this.daysPlayed++;
+            this.health = 100;
+            sfx.playDrink();
+            this.callbacks.onToast(`🛏️ ¡Dormiste hasta el amanecer! Día ${this.daysPlayed}`);
+          } else {
+            this.callbacks.onToast('🛏️ Solo puedes dormir durante la noche');
+          }
+          return;
+        }
+        if (rec.type === 'consola_silo') {
+          this.callbacks.onOpenSiloConsole(new THREE.Vector3(rec.x, rec.y, rec.z));
+          return;
+        }
+        if (rec.type === 'mesa_trabajo') {
+          this.callbacks.onOpenCraftingTab('basico');
+          return;
+        }
+        if (rec.type === 'mesa_ingenieria') {
+          this.callbacks.onOpenCraftingTab('avanzado');
+          return;
+        }
+      }
+    }
 
-    // 2. Check interactive wooden Door block
+    const hit = this.world.raycast(eye, dir, 8.5, false);
+
+    // 3. Toggle wooden Door
     if (hit && (hit.blockId === BlockId.DoorClosed || hit.blockId === BlockId.DoorOpen)) {
-      const next = hit.blockId === BlockId.DoorClosed ? BlockId.DoorOpen : BlockId.DoorClosed;
-      this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, next);
+      this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, hit.blockId === BlockId.DoorClosed ? BlockId.DoorOpen : BlockId.DoorClosed);
       sfx.playButton();
       return;
     }
 
     const item = this.hotbar[this.activeSlot];
-    if (!item) return;
-
-    // 3. Tools (Beber Jugo de Manzana, Espada, Pico)
-    if (item.kind === 'tool') {
-      const toolId = item.id as ToolId;
-      if (toolId === 'beber_jugo') {
-        this.hunger = Math.min(100, this.hunger + 35);
-        this.health = Math.min(100, this.health + 25);
-        this.activeEffects.delete('hambre');
-        sfx.playDrink();
-        this.callbacks.onToast('🧃 ¡Bebiste Jugo de Manzana! (+Hambre +Vida)');
-        this.emitSnapshot();
-        return;
-      }
-      if (toolId === 'pico_hierro') {
+    if (!item) {
+      // Empty hand in Survival -> punch/attack or break!
+      if (!this.tryMeleeAttack(eye, dir, 18)) {
         this.performBreak();
-        return;
-      }
-      if (toolId === 'espada_acero') {
-        // Attack nearest hostile NPC in front
-        for (const n of this.npcs) {
-          if (n.meta.role === 'hostil' && n.position.distanceTo(this.playerPos) < 4.5) {
-            n.hp -= 45;
-            sfx.playBreak();
-            this.callbacks.onToast('🗡️ ¡Golpe con Espada!');
-            return;
-          }
-        }
-        sfx.playButton();
-        return;
-      }
-    }
-
-    // 4. Nuclear Weapons
-    if (item.kind === 'nuke') {
-      const meta = NUKE_CATALOG[item.id as NukeId];
-      if (!meta) return;
-      if (meta.id === 'misil_nuclear') {
-        const start = this.playerPos.clone().add(new THREE.Vector3(0, 2.2, 0));
-        const target = hit ? hit.blockPos.clone().addScalar(0.5) : this.playerPos.clone().addScaledVector(dir, 26);
-        target.y = this.world.getSurfaceY(target.x, target.z);
-        this.nukes.launchMissile(start, target, meta);
-      } else {
-        const pos = hit
-          ? hit.placePos
-          : new THREE.Vector3(
-              Math.floor(this.playerPos.x + dir.x * 4),
-              Math.floor(this.playerPos.y),
-              Math.floor(this.playerPos.z + dir.z * 4)
-            );
-        this.nukes.armBombAt(pos, meta);
       }
       return;
     }
 
-    // 5. Vehicles
+    // 4. Tools, Shotguns, Remote Detonator, 8 Buckets, Seeds & Food
+    if (item.kind === 'tool') {
+      this.useToolItem(item.id as ToolId, eye, dir, hit);
+      return;
+    }
+
+    // 5. Nuclear Bombs (Remote Detonator mandatory!) & TNT & Missile
+    if (item.kind === 'nuke') {
+      const nId = item.id as NukeId;
+      if (nId === 'misil_nuclear') {
+        const start = this.playerPos.clone().add(new THREE.Vector3(0, 2.2, 0));
+        const target = hit ? hit.blockPos.clone().addScalar(0.5) : this.playerPos.clone().addScaledVector(dir, 28);
+        target.y = this.world.getSurfaceY(target.x, target.z);
+        this.nukes.launchMissile(start, target);
+      } else if (nId === 'bomba_nuclear') {
+        const pos = hit ? hit.placePos : this.playerPos.clone().addScaledVector(dir, 4);
+        this.nukes.placeLinkedNuclearBomb(pos);
+      } else {
+        const pos = hit ? hit.placePos : this.playerPos.clone().addScaledVector(dir, 4);
+        this.nukes.armClassicTNT(pos);
+      }
+      return;
+    }
+
+    // 6. Vehicles
     if (item.kind === 'vehicle') {
       this.spawnVehicle(item.id as VehicleId, hit ? hit.placePos : null);
       return;
     }
 
-    // 6. Characters (Villagers & Modern Military)
+    // 7. Upright Human NPCs
     if (item.kind === 'npc') {
       const pos = hit
         ? new THREE.Vector3(hit.placePos.x + 0.5, hit.placePos.y, hit.placePos.z + 0.5)
@@ -570,31 +800,40 @@ export class KrassmanEngine {
       return;
     }
 
-    // 7. Full Buildings & Vault Shelters (1-tap!)
+    // 8. Classic Articulated Animals
+    if (item.kind === 'animal') {
+      const pos = hit
+        ? new THREE.Vector3(hit.placePos.x + 0.5, hit.placePos.y, hit.placePos.z + 0.5)
+        : this.playerPos.clone().addScaledVector(new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)), 3.5);
+      pos.y = this.world.getSurfaceY(pos.x, pos.z);
+      this.spawnAnimalInternal(item.id as AnimalId, pos);
+      sfx.playBuild();
+      this.callbacks.onToast(`${ANIMAL_CATALOG[item.id as AnimalId].icon} ${ANIMAL_CATALOG[item.id as AnimalId].name} colocado`);
+      return;
+    }
+
+    // 9. Complete Buildings, Silos & Fallout Shelters
     if (item.kind === 'structure') {
       const sId = item.id as StructureId;
       const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-      const base = hit
-        ? hit.placePos
-        : this.playerPos.clone().addScaledVector(forward, 7);
+      const base = hit ? hit.placePos : this.playerPos.clone().addScaledVector(forward, 8);
       const sy = this.world.getSurfaceY(base.x, base.z);
-      const res = stampStructure(sId, base.x, sy, base.z, (x, y, z, b) => {
-        this.world.setBlock(x, y, z, b, true, false);
-      });
+      const res = stampStructure(
+        sId,
+        base.x,
+        sy,
+        base.z,
+        (x, y, z, b) => this.world.setBlock(x, y, z, b, true, false),
+        this.world.seed
+      );
       this.world.flushDirtyChunks();
       for (const f of res.furnitureToAdd) {
-        this.restoreFurniture({
-          id: `sf_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-          type: f.type,
-          x: f.x,
-          y: f.y,
-          z: f.z,
-          rotY: f.rotY,
-        });
+        this.restoreFurniture({ id: `sf_${Date.now()}_${Math.random()}`, type: f.type, x: f.x, y: f.y, z: f.z, rotY: f.rotY });
       }
       for (const vd of res.vaultDoorsToAdd) {
         this.restoreVaultDoor({
-          id: `vd_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          id: `vd_${Date.now()}_${Math.random()}`,
+          vaultNumber: vd.vaultNumber,
           x: vd.x,
           y: vd.y,
           z: vd.z,
@@ -602,17 +841,19 @@ export class KrassmanEngine {
           open: false,
         });
       }
+      for (const a of res.animalsToAdd) this.spawnAnimalInternal(a.type, new THREE.Vector3(a.x, a.y, a.z));
+      for (const n of res.npcsToAdd) this.spawnNpcInternal(n.type, new THREE.Vector3(n.x, n.y, n.z));
       sfx.playBuild();
-      this.callbacks.onToast(`${STRUCTURE_CATALOG[sId].icon} ${STRUCTURE_CATALOG[sId].name} construido`);
+      this.callbacks.onToast(`${STRUCTURE_CATALOG[sId].icon} ${STRUCTURE_CATALOG[sId].name} colocado`);
       return;
     }
 
-    // 8. Furniture & Consoles
+    // 10. Furniture
     if (item.kind === 'furniture') {
       const fId = item.id as FurnitureId;
       const pos = hit ? hit.placePos : this.playerPos.clone().addScaledVector(new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)), 3);
       this.restoreFurniture({
-        id: `f_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        id: `f_${Date.now()}_${Math.random()}`,
         type: fId,
         x: Math.floor(pos.x) + 0.5,
         y: Math.floor(pos.y),
@@ -620,25 +861,13 @@ export class KrassmanEngine {
         rotY: this.yaw,
       });
       sfx.playBuild();
-      this.callbacks.onToast(`${FURNITURE_CATALOG[fId].icon} ${FURNITURE_CATALOG[fId].name} colocado`);
       return;
     }
 
-    // 9. Blocks & 5 Liquids (including Gasoline refueling nearby vehicle!)
-    if (item.kind === 'block' && item.blockId) {
-      if (item.blockId === BlockId.Gasoline) {
-        const nearV = this.findNearestVehicle(5.5);
-        if (nearV) {
-          nearV.fuel = 100;
-          sfx.playDrink();
-          this.callbacks.onToast(`⛽ ¡${nearV.meta.name} recargado al 100% de Gasolina!`);
-          return;
-        }
-      }
-      if (!hit) return;
+    // 11. Blocks
+    if (item.kind === 'block' && item.blockId && hit) {
       const p = hit.placePos;
       if (
-        !BLOCK_CATALOG[item.blockId]?.liquid &&
         Math.hypot(p.x + 0.5 - this.playerPos.x, p.z + 0.5 - this.playerPos.z) < 0.72 &&
         p.y >= Math.floor(this.playerPos.y) &&
         p.y <= Math.floor(this.playerPos.y + 1.6)
@@ -647,27 +876,239 @@ export class KrassmanEngine {
       }
       this.world.setBlock(p.x, p.y, p.z, item.blockId);
       sfx.playBuild();
-
-      // If Lava placed next to Oil or Gasoline -> instant flammable blast!
-      if (item.blockId === BlockId.Lava || item.blockId === BlockId.Oil || item.blockId === BlockId.Gasoline) {
-        this.checkFlammableReaction(p.x, p.y, p.z);
+      if (this.settings.mode === 'supervivencia') {
+        this.consumeEquippedOne();
       }
     }
   }
 
-  private checkFlammableReaction(x: number, y: number, z: number) {
-    let hasLava = false;
-    let hasFuel = false;
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        const b = this.world.getBlock(x + dx, y, z + dz);
-        if (b === BlockId.Lava) hasLava = true;
-        if (b === BlockId.Oil || b === BlockId.Gasoline) hasFuel = true;
+  private useToolItem(
+    toolId: ToolId,
+    eye: THREE.Vector3,
+    dir: THREE.Vector3,
+    hit: ReturnType<InfiniteVoxelWorld['raycast']>
+  ) {
+    // 1. Remote Nuclear Detonator!
+    if (toolId === 'detonador_nuclear') {
+      sfx.playDetonatorBeep();
+      if (this.nukes.linkedBombs.length === 0) {
+        this.callbacks.onToast('📟 Detonador Nuclear: 0 bombas nucleares vinculadas');
+      } else {
+        this.callbacks.onRequestDetonatorConfirm(this.nukes.linkedBombs.length);
+      }
+      return;
+    }
+
+    // 2. Shotguns!
+    if (toolId in SHOTGUN_CATALOG) {
+      this.firePlayerShotgun(toolId as ShotgunId, eye, dir);
+      return;
+    }
+
+    // 3. Untouched Jugo de Manzana!
+    if (toolId === 'beber_jugo') {
+      this.hunger = Math.min(100, this.hunger + 35);
+      this.health = Math.min(100, this.health + 25);
+      this.activeEffects.delete('hambre');
+      sfx.playDrink();
+      this.callbacks.onToast('🧃 ¡Bebiste Jugo de Manzana! (+Hambre +Vida)');
+      if (hit && this.input.down) {
+        // Pour AppleJuice liquid if crouching!
+        this.world.setBlock(hit.placePos.x, hit.placePos.y, hit.placePos.z, BlockId.AppleJuice);
+      }
+      this.emitSnapshot();
+      return;
+    }
+
+    // 4. Empty Bucket: milk cows OR scoop any of the 8 liquids!
+    if (toolId === 'cubo_vacio') {
+      for (const a of this.animals) {
+        if (a.type === 'vaca') {
+          const toCow = a.position.clone().add(new THREE.Vector3(0, 0.7, 0)).sub(eye);
+          if (toCow.length() < 4.8 && toCow.normalize().dot(dir) > 0.84) {
+            sfx.playDrink();
+            this.equipItemToActiveSlot({ kind: 'tool', id: 'cubo_leche', name: 'Cubo de Leche', icon: '🥛' });
+            this.callbacks.onToast('🐄🥛 ¡Ordeñaste la vaca y obtuviste un Cubo de Leche!');
+            return;
+          }
+        }
+      }
+      const liqHit = this.world.raycast(eye, dir, 7.5, true);
+      if (liqHit && BLOCK_CATALOG[liqHit.blockId]?.liquid) {
+        const bucketMatch = BUCKET_ITEMS.find((b) => b.liquidBlock === liqHit.blockId);
+        if (bucketMatch) {
+          this.world.setBlock(liqHit.blockPos.x, liqHit.blockPos.y, liqHit.blockPos.z, BlockId.Air);
+          sfx.playSplash();
+          this.equipItemToActiveSlot({ kind: 'tool', id: bucketMatch.id, name: bucketMatch.name, icon: bucketMatch.icon });
+          this.callbacks.onToast(`🪣 Recogiste ${bucketMatch.name}`);
+          return;
+        }
+      }
+      this.callbacks.onToast('🪣 Apunta a un líquido o a una Vaca para usar el cubo');
+      return;
+    }
+
+    // 5. Milk Bucket: drink to cure all negative status effects OR pour!
+    if (toolId === 'cubo_leche') {
+      if (this.activeEffects.size > 0 || !hit) {
+        this.activeEffects.clear();
+        sfx.playDrink();
+        this.callbacks.onToast('🥛 ¡Bebiste Leche fresca! Todos los efectos negativos limpiados.');
+        if (this.settings.mode === 'supervivencia') {
+          this.equipItemToActiveSlot({ kind: 'tool', id: 'cubo_vacio', name: 'Cubo Vacío', icon: '🪣' });
+        }
+        this.emitSnapshot();
+        return;
       }
     }
-    if (hasLava && hasFuel) {
-      this.nukes.detonateAt(new THREE.Vector3(x + 0.5, y + 0.5, z + 0.5), NUKE_CATALOG.tnt);
-      this.callbacks.onToast('🔥 ¡Combustible inflamado!');
+
+    // 6. Pour any of the 8 Liquid Buckets (and refuel vehicles with Gasoline!)
+    const bucket = BUCKET_ITEMS.find((b) => b.id === toolId);
+    if (bucket && bucket.liquidBlock) {
+      if (bucket.id === 'cubo_gasolina') {
+        const nearV = this.findNearestVehicle(5.5);
+        if (nearV) {
+          nearV.fuel = 100;
+          sfx.playDrink();
+          this.callbacks.onToast(`⛽ ¡${nearV.meta.name} recargado al 100%!`);
+          return;
+        }
+      }
+      if (!hit) return;
+      const p = hit.placePos;
+      this.world.setBlock(p.x, p.y, p.z, bucket.liquidBlock);
+      sfx.playSplash();
+      if (bucket.liquidBlock === BlockId.RadioactiveLiquid) {
+        this.world.irradiatePatch(p.x, p.y, p.z, 3);
+      }
+      if (this.settings.mode === 'supervivencia') {
+        this.equipItemToActiveSlot({ kind: 'tool', id: 'cubo_vacio', name: 'Cubo Vacío', icon: '🪣' });
+      }
+      return;
+    }
+
+    // 7. Plant 5 Crops or Apple Tree Sapling!
+    const seed = CROP_SEEDS.find((s) => s.id === toolId);
+    if (seed && hit) {
+      if (seed.id === 'brote_manzana') {
+        stampStructure('arbol_manzana', hit.placePos.x, hit.placePos.y, hit.placePos.z, (x, y, z, b) =>
+          this.world.setBlock(x, y, z, b, true, false)
+        );
+        this.world.flushDirtyChunks();
+        sfx.playBuild();
+        this.callbacks.onToast('🌳 ¡Árbol de Manzana plantado!');
+        return;
+      }
+      if (seed.stage1Block) {
+        this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, BlockId.Farmland);
+        this.world.setBlock(hit.blockPos.x, hit.blockPos.y + 1, hit.blockPos.z, seed.stage1Block);
+        sfx.playBuild();
+        this.callbacks.onToast(`${seed.icon} Sembraste ${seed.name}`);
+        return;
+      }
+    }
+
+    // 8. Eat Food Items!
+    const food = FOOD_ITEMS.find((f) => f.id === toolId);
+    if (food) {
+      this.hunger = Math.min(100, this.hunger + food.hunger);
+      this.health = Math.min(100, this.health + food.hp);
+      this.activeEffects.delete('hambre');
+      sfx.playDrink();
+      this.callbacks.onToast(`${food.icon} Comiste ${food.name} (+${food.hunger} Hambre)`);
+      if (this.settings.mode === 'supervivencia') this.consumeEquippedOne();
+      this.emitSnapshot();
+      return;
+    }
+
+    // 9. Pickaxe / Axe -> attack or mine
+    if (!this.tryMeleeAttack(eye, dir, 28)) {
+      this.performBreak();
+    }
+  }
+
+  private firePlayerShotgun(shotgunId: ShotgunId, eye: THREE.Vector3, dir: THREE.Vector3) {
+    if (this.playerShotCooldown > 0) return;
+    const cfg = SHOTGUN_CATALOG[shotgunId];
+    this.playerShotCooldown = cfg.cooldown;
+    sfx.playShotgun(shotgunId === 'escopeta_pesada' || shotgunId === 'escopeta_doble');
+
+    // Check hit against any NPC or Animal (player can attack all NPCs!)
+    let hitTarget = false;
+    for (const n of this.npcs) {
+      const center = n.position.clone().add(new THREE.Vector3(0, 1.0, 0));
+      const toN = center.clone().sub(eye);
+      const dist = toN.length();
+      if (dist < 22 && toN.normalize().dot(dir) > 0.92) {
+        n.hp -= cfg.damage;
+        n.sleeping = false;
+        this.updateNpcHpBar(n);
+        this.spawnTracer(eye.clone().add(new THREE.Vector3(0.2, -0.15, 0)), center, 0xfacc15);
+        hitTarget = true;
+        break;
+      }
+    }
+
+    if (!hitTarget) {
+      for (const a of this.animals) {
+        const center = a.position.clone().add(new THREE.Vector3(0, 0.6, 0));
+        const toA = center.clone().sub(eye);
+        if (toA.length() < 20 && toA.normalize().dot(dir) > 0.91) {
+          a.hp -= cfg.damage;
+          this.spawnTracer(eye.clone().add(new THREE.Vector3(0.2, -0.15, 0)), center, 0xfacc15);
+          hitTarget = true;
+          break;
+        }
+      }
+    }
+
+    if (!hitTarget) {
+      this.spawnTracer(eye.clone().add(new THREE.Vector3(0.2, -0.15, 0)), eye.clone().addScaledVector(dir, 18), 0xfef08a);
+    }
+  }
+
+  private tryMeleeAttack(eye: THREE.Vector3, dir: THREE.Vector3, dmg: number): boolean {
+    for (const n of this.npcs) {
+      const toN = n.position.clone().add(new THREE.Vector3(0, 1.0, 0)).sub(eye);
+      if (toN.length() < 4.0 && toN.normalize().dot(dir) > 0.86) {
+        n.hp -= dmg;
+        n.sleeping = false;
+        this.updateNpcHpBar(n);
+        sfx.playBreak();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private updateNpcHpBar(n: LiveNpc) {
+    if (n.hp < n.maxHp && n.hp > 0) {
+      n.hpBarBg.visible = true;
+      n.hpBarFill.visible = true;
+      const ratio = Math.max(0.05, n.hp / n.maxHp);
+      n.hpBarFill.scale.x = ratio;
+    } else {
+      n.hpBarBg.visible = false;
+      n.hpBarFill.visible = false;
+    }
+  }
+
+  private spawnTracer(start: THREE.Vector3, end: THREE.Vector3, color: number) {
+    const geo = new THREE.BufferGeometry().setFromPoints([start, end]);
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color }));
+    this.scene.add(line);
+    this.tracers.push({ line, age: 0 });
+  }
+
+  private consumeEquippedOne() {
+    const cur = this.hotbar[this.activeSlot];
+    if (!cur) return;
+    const key = `${cur.kind}:${cur.id}`;
+    this.bag[key] = Math.max(0, (this.bag[key] || 1) - 1);
+    if (this.bag[key] <= 0) {
+      this.hotbar[this.activeSlot] = null;
+    } else {
+      cur.count = this.bag[key];
     }
   }
 
@@ -676,27 +1117,71 @@ export class KrassmanEngine {
     sfx.unlock();
     const eye = this.playerPos.clone().add(new THREE.Vector3(0, 1.55, 0));
     const dir = this.getLookDirection();
-    const hit = this.world.raycast(eye, dir, 8.5);
+    const hit = this.world.raycast(eye, dir, 8.5, false);
     if (!hit) return;
 
-    if (hit.blockId === BlockId.TNT) {
-      this.nukes.armBombAt(hit.blockPos, NUKE_CATALOG.tnt);
+    const b = hit.blockId;
+
+    // IMPORTANT: Breaking a Nuclear Bomb picks it up / disarms it — NEVER detonates without Detonator!
+    if (b === BlockId.NukeBomb) {
+      this.nukes.removeLinkedBombIfPresent(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z);
+      this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, BlockId.Air);
+      sfx.playBreak();
+      this.callbacks.onToast('☢️ Bomba Nuclear retirada');
       return;
     }
-    if (hit.blockId === BlockId.NukeBomb) {
-      this.nukes.armBombAt(hit.blockPos, NUKE_CATALOG.bomba_nuclear);
+
+    if (b === BlockId.TNT) {
+      this.nukes.armClassicTNT(hit.blockPos);
       return;
     }
 
     this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, BlockId.Air);
     sfx.playBreak();
+
+    // Grant drops! (Apple leaves drop Apples; ripe crops drop food!)
+    if (b === BlockId.AppleLeaves) {
+      this.giveItem({ kind: 'tool', id: 'manzana', name: 'Manzana Roja', icon: '🍎' }, 1);
+      this.callbacks.onToast('🍎 ¡Obtuviste Manzana Roja!');
+    } else if (b === BlockId.CropWheat3) {
+      this.giveItem({ kind: 'tool', id: 'trigo_item', name: 'Trigo Cosechado', icon: '🌾' }, 2);
+    } else if (b === BlockId.CropBeet3) {
+      this.giveItem({ kind: 'tool', id: 'remolacha_item', name: 'Remolacha', icon: '🟣' }, 2);
+    } else if (b === BlockId.CropCarrot3) {
+      this.giveItem({ kind: 'tool', id: 'zanahoria_item', name: 'Zanahoria', icon: '🥕' }, 2);
+    } else if (b === BlockId.CropMelon3) {
+      this.giveItem({ kind: 'tool', id: 'sandia_item', name: 'Rodaja de Sandía', icon: '🍉' }, 3);
+    } else if (b === BlockId.CropPumpkin3) {
+      this.giveItem({ kind: 'tool', id: 'calabaza_item', name: 'Calabaza Asada', icon: '🎃' }, 2);
+    } else if (this.settings.mode === 'supervivencia' && !BLOCK_CATALOG[b]?.isLeaf) {
+      const normalized = b === BlockId.PineWood || b === BlockId.PalmWood ? BlockId.Wood : b;
+      this.giveItem(
+        { kind: 'block', id: String(normalized), name: BLOCK_CATALOG[normalized].name, icon: '🧱', blockId: normalized },
+        1
+      );
+    }
   }
 
   private spawnVehicle(vId: VehicleId, placePos: THREE.Vector3 | null) {
     const meta = VEHICLE_CATALOG[vId];
     const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-    const p = placePos ? placePos.clone().add(new THREE.Vector3(0.5, 0.1, 0.5)) : this.playerPos.clone().addScaledVector(forward, 4);
-    p.y = this.world.getSurfaceY(p.x, p.z) + 0.1;
+    let p = placePos
+      ? placePos.clone().add(new THREE.Vector3(0.5, 0.1, 0.5))
+      : this.playerPos.clone().addScaledVector(forward, 5);
+
+    if (meta.domain === 'water') {
+      const check = this.playerPos.clone().addScaledVector(forward, 5);
+      const inW =
+        this.world.getBlock(check.x, WATER_LEVEL, check.z) === BlockId.Water ||
+        this.world.getBlock(this.playerPos.x, WATER_LEVEL, this.playerPos.z) === BlockId.Water;
+      if (!inW) {
+        this.callbacks.onToast('🚢 Acércate al océano para botar el Barco de Carga');
+        return;
+      }
+      p = new THREE.Vector3(check.x, WATER_LEVEL + 0.25, check.z);
+    } else {
+      p.y = this.world.getSurfaceY(p.x, p.z) + 0.1;
+    }
 
     const mesh = createVehicleMesh(vId);
     mesh.position.copy(p);
@@ -717,7 +1202,7 @@ export class KrassmanEngine {
     this.vehicles.push(v);
     this.activeVehicle = v;
     sfx.playBuild();
-    this.callbacks.onToast(`${meta.icon} ¡Subiste a ${meta.name}!`);
+    this.callbacks.onToast(`${meta.icon} ¡Pilotando ${meta.name}!`);
     this.emitSnapshot();
   }
 
@@ -725,12 +1210,12 @@ export class KrassmanEngine {
     if (this.activeVehicle) {
       const v = this.activeVehicle;
       this.activeVehicle = null;
-      this.playerPos.set(v.position.x + 2, this.world.getSurfaceY(v.position.x + 2, v.position.z) + 0.2, v.position.z);
+      this.playerPos.set(v.position.x + 2.5, this.world.getSurfaceY(v.position.x + 2.5, v.position.z) + 0.2, v.position.z);
       this.playerVel.set(0, 0, 0);
       this.emitSnapshot();
       return;
     }
-    const near = this.findNearestVehicle(6.5);
+    const near = this.findNearestVehicle(7.5);
     if (near) {
       this.activeVehicle = near;
       this.emitSnapshot();
@@ -764,47 +1249,78 @@ export class KrassmanEngine {
     this.vaultDoors.push(door);
   }
 
-  private spawnNpcInternal(type: NpcId, pos: THREE.Vector3, id?: string) {
-    if (this.npcs.length >= 30) return;
-    const mesh = createUprightNpcMesh(type);
-    mesh.position.set(pos.x, pos.y, pos.z);
-    // CRITICAL: strictly vertical (+Y upright), ONLY yaw on Y axis!
-    mesh.rotation.set(0, 0, 0);
-    this.scene.add(mesh);
+  private spawnNpcInternal(type: NpcId, pos: THREE.Vector3, id?: string, overrideShotgun?: ShotgunId) {
+    if (this.npcs.length >= 34) return;
+    const built = createUprightHumanNpc(type, overrideShotgun);
+    built.mesh.position.set(pos.x, pos.y, pos.z);
+    built.mesh.rotation.set(0, 0, 0); // STRICTLY UPRIGHT (+Y)!
+    this.scene.add(built.mesh);
     this.npcs.push({
+      ...built,
       id: id || `npc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-      type,
-      meta: NPC_CATALOG[type],
-      mesh,
       position: pos.clone(),
       targetPos: pos.clone(),
       yaw: 0,
+      walkPhase: Math.random() * 6,
+      recoilTimer: 0,
       waitTimer: 1.5 + Math.random() * 2,
-      hp: 100,
-      attackCooldown: 0,
+      hp: built.meta.maxHp,
+      maxHp: built.meta.maxHp,
+      sleeping: false,
+      attackCooldown: 0.5,
     });
   }
 
-  public isNight(): boolean {
-    return this.timeOfDay > 0.56 && this.timeOfDay < 0.94;
+  private spawnAnimalInternal(type: AnimalId, pos: THREE.Vector3, id?: string) {
+    if (this.animals.length >= 28) return;
+    const meta = ANIMAL_CATALOG[type];
+    const { group, legs } = createAnimalMesh(type);
+    group.position.set(pos.x, pos.y, pos.z);
+    group.rotation.set(0, 0, 0);
+    this.scene.add(group);
+    this.animals.push({
+      id: id || `ani_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      type,
+      meta,
+      mesh: group,
+      legs,
+      position: pos.clone(),
+      targetPos: pos.clone(),
+      yaw: 0,
+      walkPhase: 0,
+      waitTimer: 1 + Math.random() * 3,
+      hp: meta.hp,
+    });
   }
 
-  private updateAtmosphere() {
-    const sunAngle = this.timeOfDay * Math.PI * 2;
-    const dayFactor = Math.max(0, Math.min(1, Math.sin(sunAngle) * 0.85 + 0.5));
-    const sky = new THREE.Color(0x0f172a).lerp(new THREE.Color(0x7dd3fc), dayFactor);
-    this.scene.background = sky;
-    const fogFar = Math.max(48, this.settings.renderDistance * 16 - 4);
-    if (!this.scene.fog) this.scene.fog = new THREE.Fog(sky.getHex(), fogFar * 0.45, fogFar);
-    else {
+  /**
+   * Exact 3-min Day (0.00..0.50 = 180s) & 3-min Night (0.50..1.00 = 180s)
+   */
+  public isNight(): boolean {
+    return this.timeOfDay >= 0.5;
+  }
+
+  private updateAtmosphere(dt: number) {
+    const dayFactor = this.sky.update(dt, this.timeOfDay, this.playerPos, this.raining);
+    this.scene.background = this.sky.currentSkyColor;
+
+    const fogFar = Math.max(52, this.settings.renderDistance * 16);
+    if (!this.scene.fog) {
+      this.scene.fog = new THREE.Fog(this.sky.currentSkyColor.getHex(), fogFar * 0.48, fogFar);
+    } else {
       const f = this.scene.fog as THREE.Fog;
-      f.color.copy(sky);
-      f.near = fogFar * 0.45;
+      f.color.copy(this.sky.currentSkyColor);
+      f.near = fogFar * 0.48;
       f.far = fogFar;
     }
 
-    const light = 0.42 + dayFactor * 0.58;
-    this.atlas.opaqueMaterial.color.setRGB(light, light, Math.min(1, light + 0.04));
+    const light = 0.4 + dayFactor * 0.6;
+    // If player has active Radiation status effect, tint terrain slightly yellowish!
+    if (this.activeEffects.has('radiacion')) {
+      this.atlas.opaqueMaterial.color.setRGB(Math.min(1, light * 1.08), Math.min(1, light * 1.05), light * 0.72);
+    } else {
+      this.atlas.opaqueMaterial.color.setRGB(light, light, Math.min(1, light + 0.04));
+    }
     this.atlas.transparentMaterial.color.setRGB(light, light, Math.min(1, light + 0.05));
     this.atlas.emissiveMaterial.color.setRGB(1, 1, 1);
   }
@@ -816,17 +1332,35 @@ export class KrassmanEngine {
       const dt = Math.min(Math.max(rawDt, 0), 0.05);
 
       if (!this.paused) {
+        // Exact 360s full cycle: 180s day + 180s night!
         const prevT = this.timeOfDay;
-        this.timeOfDay = (this.timeOfDay + dt / 260) % 1;
+        this.timeOfDay = (this.timeOfDay + dt / 360) % 1;
         if (this.timeOfDay < prevT) this.daysPlayed++;
-        this.updateAtmosphere();
 
-        // Stream infinite chunks around player (throttled to 2 chunks/frame for 60 FPS!)
+        // Dynamic random rain
+        if (this.settings.rainMode === 'auto') {
+          this.rainWeatherTimer -= dt;
+          if (this.rainWeatherTimer <= 0) {
+            this.raining = Math.random() < 0.32;
+            this.rainWeatherTimer = this.raining ? 40 + Math.random() * 45 : 70 + Math.random() * 80;
+          }
+        }
+
+        this.playerShotCooldown = Math.max(0, this.playerShotCooldown - dt);
+        this.updateAtmosphere(dt);
         this.world.updateAround(this.playerPos.x, this.playerPos.z, this.settings.renderDistance, 2);
+
+        this.cropTickTimer += dt;
+        if (this.cropTickTimer >= 2.0) {
+          this.world.updateCropGrowth(this.cropTickTimer);
+          this.cropTickTimer = 0;
+        }
 
         this.updatePlayerOrVehicle(dt);
         this.updateStatusEffectsAndEnv(dt);
         this.updateNpcs(dt);
+        this.updateAnimals(dt);
+        this.updateTracers(dt);
         this.nukes.update(dt);
         for (const vd of this.vaultDoors) updateVaultDoor(vd, dt);
 
@@ -849,8 +1383,18 @@ export class KrassmanEngine {
     tick();
   }
 
+  private updateTracers(dt: number) {
+    for (let i = this.tracers.length - 1; i >= 0; i--) {
+      this.tracers[i].age += dt;
+      if (this.tracers[i].age >= 0.12) {
+        this.scene.remove(this.tracers[i].line);
+        this.tracers[i].line.geometry.dispose();
+        this.tracers.splice(i, 1);
+      }
+    }
+  }
+
   private updateStatusEffectsAndEnv(dt: number) {
-    // Decay active effects & apply survival damage
     for (const [id, eff] of this.activeEffects.entries()) {
       eff.remaining -= dt;
       if (eff.remaining <= 0) {
@@ -858,20 +1402,24 @@ export class KrassmanEngine {
         continue;
       }
       if (this.settings.mode === 'supervivencia') {
-        const mult = this.settings.difficulty === 'dificil' ? 1.5 : this.settings.difficulty === 'facil' ? 0.6 : this.settings.difficulty === 'pacifico' ? 0 : 1;
-        if (id === 'radiacion') this.health -= 4.5 * mult * dt;
-        if (id === 'veneno') this.health -= 5.0 * mult * dt;
-        if (id === 'quemaduras') this.health -= 7.0 * mult * dt;
-        if (id === 'hambre' && this.hunger <= 5) this.health -= 2.5 * mult * dt;
+        const mult =
+          this.settings.difficulty === 'dificil'
+            ? 1.4
+            : this.settings.difficulty === 'facil'
+            ? 0.6
+            : this.settings.difficulty === 'pacifico'
+            ? 0
+            : 1;
+        if (id === 'radiacion') this.health -= 4.0 * mult * dt;
+        if (id === 'veneno') this.health -= 4.5 * mult * dt;
+        if (id === 'quemaduras') this.health -= 6.5 * mult * dt;
+        if (id === 'hambre' && this.hunger <= 5) this.health -= 2.2 * mult * dt;
       }
     }
 
-    // Survival hunger drain & respawn on 0 HP
     if (this.settings.mode === 'supervivencia') {
-      const moving = Math.abs(this.input.moveX) > 0.1 || Math.abs(this.input.moveZ) > 0.1;
-      if (moving) {
-        this.hunger = Math.max(0, this.hunger - (this.input.sprint ? 1.6 : 0.45) * dt);
-      }
+      const moving = Math.abs(this.input.moveX) > 0.08 || Math.abs(this.input.moveZ) > 0.08;
+      if (moving) this.hunger = Math.max(0, this.hunger - (this.input.sprint ? 1.4 : 0.4) * dt);
       if (this.hunger < 25) this.applyStatusEffect('hambre', 3);
       if (this.health <= 0) {
         this.health = 100;
@@ -879,69 +1427,68 @@ export class KrassmanEngine {
         this.activeEffects.clear();
         const sy = this.world.getSurfaceY(0, 0);
         this.playerPos.set(0.5, sy, 0.5);
-        this.callbacks.onToast('❤️ Reapareciste en el punto inicial');
+        this.callbacks.onToast('❤️ Reapareciste en el punto de inicio');
       }
     }
 
-    // Periodic environmental hazard check (every 0.35s for zero CPU overhead)
     this.envCheckTimer += dt;
     if (this.envCheckTimer < 0.35) return;
     this.envCheckTimer = 0;
 
-    // Liquid effects
-    if (this.inLiquid === BlockId.Water) {
-      this.activeEffects.delete('quemaduras');
-    } else if (this.inLiquid === BlockId.Lava) {
-      this.applyStatusEffect('quemaduras', 6);
-    }
+    if (this.inLiquid === BlockId.Water) this.activeEffects.delete('quemaduras');
+    else if (this.inLiquid === BlockId.Lava) this.applyStatusEffect('quemaduras', 6);
+    else if (this.inLiquid === BlockId.PoisonLiquid) this.applyStatusEffect('veneno', 6);
+    else if (this.inLiquid === BlockId.RadioactiveLiquid) this.applyStatusEffect('radiacion', 7);
+    else if (this.inLiquid === BlockId.MilkLiquid) this.activeEffects.clear();
 
-    // Ice / Cold tundra check
     const underfoot = this.world.getBlock(this.playerPos.x, this.playerPos.y - 0.2, this.playerPos.z);
     if (underfoot === BlockId.Ice || this.world.getBiomeAt(this.playerPos.x, this.playerPos.z) === 'tundra') {
       this.applyStatusEffect('hielo', 4);
     }
 
-    // Uranium / Nuclear radiation check
-    let radiated = false;
-    for (const z of this.nukes.radiationZones) {
-      if (this.playerPos.distanceTo(z.center) <= z.radius) {
-        radiated = true;
-        break;
+    if (!this.isInsideSealedShelter(this.playerPos)) {
+      let radiated = false;
+      for (const z of this.nukes.radiationZones) {
+        if (this.playerPos.distanceTo(z.center) <= z.radius) { radiated = true; break; }
       }
-    }
-    if (!radiated) {
-      const px = Math.floor(this.playerPos.x);
-      const py = Math.floor(this.playerPos.y);
-      const pz = Math.floor(this.playerPos.z);
-      for (let dx = -2; dx <= 2 && !radiated; dx++) {
-        for (let dy = -1; dy <= 2 && !radiated; dy++) {
-          for (let dz = -2; dz <= 2 && !radiated; dz++) {
-            const b = this.world.getBlock(px + dx, py + dy, pz + dz);
-            if (b === BlockId.UraniumBlock || b === BlockId.UraniumOre) radiated = true;
+      if (!radiated) {
+        const px = Math.floor(this.playerPos.x);
+        const py = Math.floor(this.playerPos.y);
+        const pz = Math.floor(this.playerPos.z);
+        for (let dx = -2; dx <= 2 && !radiated; dx++) {
+          for (let dy = -1; dy <= 2 && !radiated; dy++) {
+            for (let dz = -2; dz <= 2 && !radiated; dz++) {
+              const b = this.world.getBlock(px + dx, py + dy, pz + dz);
+              if (BLOCK_CATALOG[b]?.radioactive) radiated = true;
+            }
           }
         }
       }
-    }
-    if (radiated) {
-      if (this.hasAntiRadiationArmor()) {
-        this.activeEffects.delete('radiacion');
-      } else {
-        this.applyStatusEffect('radiacion', 5);
-        sfx.playGeigerClick();
+      if (radiated) {
+        if (this.hasAntiRadiationArmor()) this.activeEffects.delete('radiacion');
+        else {
+          this.applyStatusEffect('radiacion', 5);
+          sfx.playGeigerClick();
+        }
       }
+    } else {
+      this.activeEffects.delete('radiacion');
     }
   }
 
+  /**
+   * Snappy, agile movement: instant acceleration & crisp dry braking on ground (zero slippery lag!)
+   */
   private updatePlayerOrVehicle(dt: number) {
     if (this.activeVehicle) {
       this.updateVehicleControl(this.activeVehicle, dt);
       return;
     }
 
-    const oilSlow = this.inLiquid === BlockId.Oil ? 0.45 : 1;
-    const iceSlow = this.activeEffects.has('hielo') ? 0.72 : 1;
-    const baseSpeed = (this.input.sprint ? 11.2 : 6.8) * oilSlow * iceSlow;
-    const speed = this.flying ? baseSpeed * 1.4 : this.inLiquid ? Math.min(5.2, baseSpeed) : baseSpeed;
+    const oilSlow = this.inLiquid === BlockId.Oil ? 0.48 : 1;
+    const iceSlow = this.activeEffects.has('hielo') ? 0.76 : 1;
+    const baseSpeed = (this.input.sprint ? 12.2 : 7.6) * oilSlow * iceSlow;
+    const speed = this.flying ? baseSpeed * 1.45 : this.inLiquid ? Math.min(5.6, baseSpeed) : baseSpeed;
 
     const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
@@ -949,6 +1496,11 @@ export class KrassmanEngine {
       .addScaledVector(forward, -this.input.moveZ)
       .addScaledVector(right, this.input.moveX);
     if (move.lengthSq() > 1) move.normalize();
+
+    // Apply & decay shockwave knockback if present
+    const totalDx = (move.x * speed + this.knockbackVel.x) * dt;
+    const totalDz = (move.z * speed + this.knockbackVel.z) * dt;
+    this.knockbackVel.multiplyScalar(Math.max(0, 1 - dt * 8));
 
     const prevX = this.playerPos.x;
     const prevZ = this.playerPos.z;
@@ -960,7 +1512,6 @@ export class KrassmanEngine {
     if (this.inLiquid && !this.wasInLiquid) sfx.playSplash();
     this.wasInLiquid = !!this.inLiquid;
 
-    // Horizontal movement with 1-block AUTO-STEP (works on land AND exiting water/pools!)
     const tryAxis = (axis: 'x' | 'z', delta: number) => {
       if (Math.abs(delta) < 1e-6) return;
       const nx = axis === 'x' ? this.playerPos.x + delta : this.playerPos.x;
@@ -985,8 +1536,8 @@ export class KrassmanEngine {
       }
     };
 
-    tryAxis('x', move.x * speed * dt);
-    tryAxis('z', move.z * speed * dt);
+    tryAxis('x', totalDx);
+    tryAxis('z', totalDz);
 
     const horizSpeed = dt > 0 ? Math.hypot(this.playerPos.x - prevX, this.playerPos.z - prevZ) / dt : 0;
     const GROUND_EPS = 0.04;
@@ -994,8 +1545,8 @@ export class KrassmanEngine {
 
     if (this.flying) {
       this.isGrounded = false;
-      const vy = (this.input.up ? 9.5 : 0) - (this.input.down ? 9.5 : 0);
-      const nextY = Math.max(1.5, Math.min(34, this.playerPos.y + vy * dt));
+      const vy = (this.input.up ? 10.5 : 0) - (this.input.down ? 10.5 : 0);
+      const nextY = Math.max(1.5, Math.min(36, this.playerPos.y + vy * dt));
       if (vy < 0 && this.hasFloorContact(this.playerPos.x, nextY, this.playerPos.z)) {
         this.playerPos.y = Math.floor(nextY) + 1;
         this.flying = false;
@@ -1006,9 +1557,9 @@ export class KrassmanEngine {
       this.playerVel.y = 0;
     } else if (this.inLiquid) {
       this.isGrounded = false;
-      if (this.input.up) this.playerVel.y = 5.4;
-      else if (this.input.down) this.playerVel.y = -4.0;
-      else this.playerVel.y = this.playerPos.y < WATER_LEVEL - 0.15 ? 1.8 : -1.2;
+      if (this.input.up) this.playerVel.y = 5.8;
+      else if (this.input.down) this.playerVel.y = -4.2;
+      else this.playerVel.y = this.playerPos.y < WATER_LEVEL - 0.15 ? 1.9 : -1.1;
       const nextY = this.playerPos.y + this.playerVel.y * dt;
       if (this.playerVel.y < 0 && this.hasFloorContact(this.playerPos.x, nextY, this.playerPos.z)) {
         this.playerPos.y = Math.floor(nextY) + 1;
@@ -1021,12 +1572,12 @@ export class KrassmanEngine {
       this.playerVel.y = 0;
       this.isGrounded = true;
       if (this.input.up) {
-        this.playerVel.y = 8.0;
+        this.playerVel.y = 8.2;
         this.isGrounded = false;
       }
     } else {
       this.isGrounded = false;
-      this.playerVel.y = Math.max(-24, this.playerVel.y - 20 * dt);
+      this.playerVel.y = Math.max(-26, this.playerVel.y - 22 * dt);
       const nextY = this.playerPos.y + this.playerVel.y * dt;
       if (this.playerVel.y < 0 && this.hasFloorContact(this.playerPos.x, nextY, this.playerPos.z)) {
         this.playerPos.y = Math.floor(nextY) + 1;
@@ -1039,12 +1590,12 @@ export class KrassmanEngine {
       }
     }
 
-    if (this.isGrounded && !this.flying && horizSpeed > 0.05) {
-      this.bobPhase += dt * (this.input.sprint ? 12.5 : 9.2);
-      const targetBob = Math.sin(this.bobPhase) * 0.04;
-      this.bobOffset += (targetBob - this.bobOffset) * Math.min(1, dt * 14);
+    if (this.isGrounded && !this.flying && horizSpeed > 0.08) {
+      this.bobPhase += dt * (this.input.sprint ? 13 : 9.5);
+      const targetBob = Math.sin(this.bobPhase) * 0.036;
+      this.bobOffset += (targetBob - this.bobOffset) * Math.min(1, dt * 16);
     } else {
-      this.bobOffset += (0 - this.bobOffset) * Math.min(1, dt * 14);
+      this.bobOffset += (0 - this.bobOffset) * Math.min(1, dt * 18);
       if (Math.abs(this.bobOffset) < 0.0005) this.bobOffset = 0;
     }
   }
@@ -1085,7 +1636,7 @@ export class KrassmanEngine {
   }
 
   private updateVehicleControl(v: LiveVehicle, dt: number) {
-    v.yaw -= this.input.moveX * 2.15 * dt;
+    v.yaw -= this.input.moveX * 2.3 * dt;
     this.yaw = v.yaw;
 
     const needsFuel = this.settings.mode === 'supervivencia';
@@ -1095,40 +1646,45 @@ export class KrassmanEngine {
 
     if (nitroOn && !v.nitroActive) sfx.playNitro();
     v.nitroActive = nitroOn;
-    if (needsFuel && Math.abs(throttle) > 0.1) {
-      v.fuel = Math.max(0, v.fuel - (nitroOn ? 4.5 : 1.6) * dt);
-    }
+    if (needsFuel && Math.abs(throttle) > 0.1) v.fuel = Math.max(0, v.fuel - (nitroOn ? 4.0 : 1.4) * dt);
 
     const maxSpd = v.meta.speed * (nitroOn ? v.meta.nitroMultiplier : 1);
-    v.speed += (throttle * maxSpd - v.speed) * Math.min(1, dt * 4.5);
+    // Crisp responsive acceleration & braking
+    v.speed += (throttle * maxSpd - v.speed) * Math.min(1, dt * (Math.abs(throttle) < 0.05 ? 9 : 6));
 
     const forward = new THREE.Vector3(-Math.sin(v.yaw), 0, -Math.cos(v.yaw));
     const nx = v.position.x + forward.x * v.speed * dt;
     const nz = v.position.z + forward.z * v.speed * dt;
 
-    if (v.meta.domain === 'land') {
+    if (v.meta.domain === 'water') {
+      if (this.world.getBlock(nx, WATER_LEVEL, nz) === BlockId.Water) {
+        v.position.x = nx;
+        v.position.z = nz;
+      }
+      v.position.y = WATER_LEVEL + 0.28 + Math.sin(performance.now() * 0.003) * 0.06;
+    } else if (v.meta.domain === 'land') {
       const sy = this.world.getSurfaceY(nx, nz);
       const liq = this.world.isLiquid(nx, sy - 1, nz);
       if (!liq && Math.abs(sy - v.position.y) <= 2.2) {
         v.position.x = nx;
         v.position.z = nz;
-        v.position.y += (sy - v.position.y) * Math.min(1, dt * 10);
+        v.position.y += (sy - v.position.y) * Math.min(1, dt * 12);
       } else {
-        v.speed *= 0.45;
+        v.speed *= 0.3;
       }
     } else {
       v.position.x = nx;
       v.position.z = nz;
       const climb = (this.input.up ? 1 : 0) - (this.input.down ? 1 : 0);
       const minY = this.world.getSurfaceY(nx, nz) + 0.5;
-      v.position.y = Math.max(minY, Math.min(34, v.position.y + climb * 9.5 * dt));
+      v.position.y = Math.max(minY, Math.min(36, v.position.y + climb * 10.5 * dt));
     }
 
     v.mesh.position.copy(v.position);
     v.mesh.rotation.y = v.yaw;
     this.playerPos.copy(v.position);
 
-    if (Math.abs(v.speed) > 1.8) {
+    if (Math.abs(v.speed) > 2.0) {
       this.engineSoundTimer += dt;
       if (this.engineSoundTimer >= 0.2) {
         this.engineSoundTimer = 0;
@@ -1138,11 +1694,15 @@ export class KrassmanEngine {
   }
 
   /**
-   * STRICTLY UPRIGHT NPC UPDATE:
-   * - Updates position to exact ground surfaceY
-   * - Rotates ONLY around Y axis: mesh.rotation.set(0, yaw, 0) (NEVER X or Z!)
+   * Smart Human AI:
+   * - ALWAYS 100% upright (+Y: rotation.x = 0, rotation.z = 0)
+   * - Enters/exits buildings by opening wooden doors
+   * - At night: ALL humans (including enemies!) seek beds to sleep (`💤`)
+   * - Daytime: Militares attack Artilleros/Saqueadores/Mutants with Shotguns; enemies attack player & allies!
    */
   private updateNpcs(dt: number) {
+    const night = this.isNight();
+
     for (let i = this.npcs.length - 1; i >= 0; i--) {
       const n = this.npcs[i];
       if (n.hp <= 0) {
@@ -1151,83 +1711,237 @@ export class KrassmanEngine {
         this.npcs.splice(i, 1);
         continue;
       }
+
       n.attackCooldown = Math.max(0, n.attackCooldown - dt);
+      n.recoilTimer = Math.max(0, n.recoilTimer - dt);
 
-      // Military defends against Hostile Mutants
-      if (n.meta.role === 'militar') {
-        const hostile = this.npcs.find(
-          (o) => o.meta.role === 'hostil' && o.hp > 0 && o.position.distanceTo(n.position) < 20
-        );
-        if (hostile) {
-          const d = hostile.position.distanceTo(n.position);
-          if (d <= 6.5) {
-            n.yaw = Math.atan2(hostile.position.x - n.position.x, hostile.position.z - n.position.z);
+      // Keep HP bar facing camera horizontally
+      if (n.hpBarBg.visible) {
+        n.hpBarBg.lookAt(this.camera.position);
+        n.hpBarFill.lookAt(this.camera.position);
+      }
+
+      // 1. Nighttime Bed Seeking & Sleeping (ALL units: villagers, military, AND enemies!)
+      if (night && n.meta.faction !== 'mutante') {
+        const nearBed = this.findNearestBed(n.position, 24);
+        if (nearBed) {
+          const dBed = Math.hypot(nearBed.x - n.position.x, nearBed.z - n.position.z);
+          if (dBed < 1.35) {
+            n.sleeping = true;
+            n.sleepBadge.visible = true;
+            this.resetLimbPose(n);
             n.mesh.rotation.set(0, n.yaw, 0);
-            if (n.attackCooldown <= 0) {
-              n.attackCooldown = 0.7;
-              hostile.hp -= 28;
-            }
+            continue;
           } else {
-            this.walkUprightNpcToward(n, hostile.position, 3.6, dt);
+            n.sleeping = false;
+            n.sleepBadge.visible = false;
+            this.walkUprightNpcToward(n, new THREE.Vector3(nearBed.x, nearBed.y, nearBed.z), 2.3, dt);
+            continue;
           }
+        } else {
+          // Rest quietly at night if no bed within 24m
+          n.sleeping = true;
+          n.sleepBadge.visible = true;
+          this.resetLimbPose(n);
+          n.mesh.rotation.set(0, n.yaw, 0);
+          continue;
+        }
+      } else {
+        n.sleeping = false;
+        n.sleepBadge.visible = false;
+      }
+
+      // 2. Daytime Faction Combat with Shotguns!
+      if (n.meta.faction === 'militar') {
+        const target = this.npcs.find(
+          (o) => (o.meta.faction === 'enemigo' || o.meta.faction === 'mutante') && o.hp > 0 && o.position.distanceTo(n.position) < 22
+        );
+        if (target) {
+          this.engageWithShotgun(n, target.position, () => {
+            target.hp -= n.shotgun ? SHOTGUN_CATALOG[n.shotgun].damage * 0.65 : 22;
+            this.updateNpcHpBar(target);
+          }, dt);
           continue;
         }
       }
 
-      // Hostile inflicts Veneno on player in Survival (non-Peaceful)
-      if (n.meta.role === 'hostil' && this.settings.difficulty !== 'pacifico') {
-        const dp = n.position.distanceTo(this.playerPos);
-        if (dp < 14) {
-          if (dp < 2.2) {
-            if (n.attackCooldown <= 0) {
-              n.attackCooldown = 1.4;
-              this.applyStatusEffect('veneno', 5);
+      if ((n.meta.faction === 'enemigo' || n.meta.faction === 'mutante') && this.settings.difficulty !== 'pacifico') {
+        // Check nearest allied military/villager or player
+        const allyTarget = this.npcs.find(
+          (o) => (o.meta.faction === 'militar' || o.meta.faction === 'aldeano') && o.hp > 0 && o.position.distanceTo(n.position) < 18
+        );
+        const distPlayer = n.position.distanceTo(this.playerPos);
+
+        if (allyTarget && allyTarget.position.distanceTo(n.position) <= distPlayer) {
+          this.engageWithShotgun(n, allyTarget.position, () => {
+            allyTarget.hp -= 18;
+            this.updateNpcHpBar(allyTarget);
+          }, dt);
+          continue;
+        } else if (distPlayer < 17 && !this.isInsideSealedShelter(this.playerPos)) {
+          this.engageWithShotgun(n, this.playerPos, () => {
+            if (this.settings.mode === 'supervivencia') {
+              this.health -= n.meta.faction === 'mutante' ? 10 : 12;
+              if (n.meta.faction === 'mutante') this.applyStatusEffect('radiacion', 4);
             }
-          } else {
-            this.walkUprightNpcToward(n, this.playerPos, 2.8, dt);
-          }
+          }, dt);
           continue;
         }
       }
 
-      // Gentle stroll / patrol
+      // 3. Peaceful Exploration (entering/exiting buildings & shelters)
       n.waitTimer -= dt;
       const distGoal = Math.hypot(n.targetPos.x - n.position.x, n.targetPos.z - n.position.z);
-      if (distGoal < 0.7 || n.waitTimer <= 0) {
+      if (distGoal < 0.75 || n.waitTimer <= 0) {
         n.waitTimer = 3.5 + Math.random() * 4;
-        const rx = n.position.x + (Math.random() - 0.5) * 10;
-        const rz = n.position.z + (Math.random() - 0.5) * 10;
-        n.targetPos.set(rx, this.world.getSurfaceY(rx, rz), rz);
+        // Occasionally pick a doorway/bed inside a building to visit!
+        const visitBed = Math.random() < 0.28 ? this.findNearestBed(n.position, 18) : null;
+        if (visitBed) {
+          n.targetPos.set(visitBed.x, visitBed.y, visitBed.z);
+        } else {
+          const rx = n.position.x + (Math.random() - 0.5) * 12;
+          const rz = n.position.z + (Math.random() - 0.5) * 12;
+          n.targetPos.set(rx, this.world.getSurfaceY(rx, rz), rz);
+        }
       } else {
-        this.walkUprightNpcToward(n, n.targetPos, n.meta.role === 'militar' ? 2.4 : 1.7, dt);
+        this.walkUprightNpcToward(n, n.targetPos, n.meta.faction === 'aldeano' ? 1.85 : 2.35, dt);
       }
     }
+  }
+
+  private engageWithShotgun(n: LiveNpc, targetPos: THREE.Vector3, onHit: () => void, dt: number) {
+    const d = n.position.distanceTo(targetPos);
+    const range = n.shotgun ? 11.5 : 2.3;
+    if (d <= range) {
+      n.yaw = Math.atan2(targetPos.x - n.position.x, targetPos.z - n.position.z);
+      n.mesh.rotation.set(0, n.yaw, 0);
+      this.resetLimbPose(n);
+      if (n.attackCooldown <= 0) {
+        const cd = n.shotgun ? SHOTGUN_CATALOG[n.shotgun].cooldown * 1.35 : 1.0;
+        n.attackCooldown = cd;
+        n.recoilTimer = 0.16;
+        if (n.shotgun) {
+          sfx.playShotgun(false);
+          this.spawnTracer(
+            n.position.clone().add(new THREE.Vector3(0, 1.15, 0)),
+            targetPos.clone().add(new THREE.Vector3(0, 1.0, 0)),
+            0xfb923c
+          );
+        }
+        onHit();
+      }
+      if (n.recoilTimer > 0) {
+        n.rightArm.rotation.x = -0.9;
+      }
+    } else {
+      this.walkUprightNpcToward(n, targetPos, 3.1, dt);
+    }
+  }
+
+  private findNearestBed(pos: THREE.Vector3, maxDist: number): PlacedFurnitureRecord | null {
+    let best: PlacedFurnitureRecord | null = null;
+    let bestD = maxDist;
+    for (const f of this.furnitureRecords) {
+      if (f.type !== 'cama') continue;
+      const d = Math.hypot(f.x - pos.x, f.z - pos.z);
+      if (d < bestD) { bestD = d; best = f; }
+    }
+    return best;
+  }
+
+  private resetLimbPose(n: LiveNpc) {
+    n.leftLeg.rotation.x = 0;
+    n.rightLeg.rotation.x = 0;
+    n.leftArm.rotation.x = 0;
+    n.rightArm.rotation.x = n.shotgun ? -0.55 : 0;
   }
 
   private walkUprightNpcToward(n: LiveNpc, goal: THREE.Vector3, speed: number, dt: number) {
     const dx = goal.x - n.position.x;
     const dz = goal.z - n.position.z;
     const len = Math.hypot(dx, dz);
-    if (len < 0.08) return;
-    const nx = n.position.x + (dx / len) * speed * dt;
-    const nz = n.position.z + (dz / len) * speed * dt;
-    const sy = this.world.getSurfaceY(nx, nz);
-    if (this.world.isLiquid(nx, sy - 1, nz)) {
-      n.waitTimer = 0;
+    if (len < 0.08) {
+      this.resetLimbPose(n);
       return;
     }
+    const nx = n.position.x + (dx / len) * speed * dt;
+    const nz = n.position.z + (dz / len) * speed * dt;
+
+    // Smart doorway interaction: open closed wooden doors automatically when walking into them!
+    const aheadBlock = this.world.getBlock(nx, n.position.y, nz);
+    if (aheadBlock === BlockId.DoorClosed) {
+      this.world.setBlock(nx, n.position.y, nz, BlockId.DoorOpen);
+    }
+
+    const sy = this.world.getSurfaceY(nx, nz);
+    if (this.world.isLiquid(nx, sy - 1, nz) || Math.abs(sy - n.position.y) > 2.1) {
+      n.waitTimer = 0;
+      this.resetLimbPose(n);
+      return;
+    }
+
     n.position.set(nx, sy, nz);
     n.yaw = Math.atan2(dx, dz);
     n.mesh.position.set(nx, sy, nz);
-    // GUARANTEE: strictly upright on +Y (rotation.x = 0, rotation.z = 0)
+    // STRICTLY UPRIGHT (+Y): ONLY rotate around Y!
     n.mesh.rotation.set(0, n.yaw, 0);
+
+    // Smooth articulated limb walk cycle
+    n.walkPhase += dt * speed * 3.8;
+    const swing = Math.sin(n.walkPhase) * 0.55;
+    n.leftLeg.rotation.x = swing;
+    n.rightLeg.rotation.x = -swing;
+    n.leftArm.rotation.x = -swing * 0.65;
+    n.rightArm.rotation.x = n.shotgun ? -0.55 + swing * 0.15 : swing * 0.65;
+  }
+
+  private updateAnimals(dt: number) {
+    for (let i = this.animals.length - 1; i >= 0; i--) {
+      const a = this.animals[i];
+      if (a.hp <= 0) {
+        this.scene.remove(a.mesh);
+        disposeObject3D(a.mesh);
+        this.animals.splice(i, 1);
+        continue;
+      }
+
+      a.waitTimer -= dt;
+      const distGoal = Math.hypot(a.targetPos.x - a.position.x, a.targetPos.z - a.position.z);
+      if (distGoal < 0.6 || a.waitTimer <= 0) {
+        a.waitTimer = 3 + Math.random() * 4;
+        const rx = a.position.x + (Math.random() - 0.5) * 9;
+        const rz = a.position.z + (Math.random() - 0.5) * 9;
+        a.targetPos.set(rx, this.world.getSurfaceY(rx, rz), rz);
+        for (const l of a.legs) l.rotation.x = 0;
+      } else {
+        const dx = a.targetPos.x - a.position.x;
+        const dz = a.targetPos.z - a.position.z;
+        const len = Math.hypot(dx, dz);
+        const nx = a.position.x + (dx / len) * a.meta.speed * dt;
+        const nz = a.position.z + (dz / len) * a.meta.speed * dt;
+        const sy = this.world.getSurfaceY(nx, nz);
+        if (this.world.isLiquid(nx, sy - 1, nz) || Math.abs(sy - a.position.y) > 1.5 || this.world.getBlock(nx, sy, nz) === BlockId.Fence) {
+          a.waitTimer = 0;
+          continue;
+        }
+        a.position.set(nx, sy, nz);
+        a.yaw = Math.atan2(dx, dz);
+        a.mesh.position.set(nx, sy, nz);
+        a.mesh.rotation.set(0, a.yaw, 0);
+        a.walkPhase += dt * a.meta.speed * 4.5;
+        const sw = Math.sin(a.walkPhase) * 0.45;
+        a.legs.forEach((leg, idx) => {
+          leg.rotation.x = idx % 2 === 0 ? sw : -sw;
+        });
+      }
+    }
   }
 
   private updateCameraAndHighlight() {
     if (this.activeVehicle) {
       const v = this.activeVehicle;
-      const dist = v.meta.domain === 'air' ? 9.5 : 7.2;
-      const height = v.meta.domain === 'air' ? 4.0 : 3.5;
+      const dist = v.meta.domain === 'air' ? 10.5 : v.meta.domain === 'water' ? 11.5 : 7.2;
+      const height = v.meta.domain === 'air' ? 4.2 : v.meta.domain === 'water' ? 4.8 : 3.4;
       const behind = new THREE.Vector3(Math.sin(v.yaw) * dist, height, Math.cos(v.yaw) * dist);
       this.camera.position.copy(v.position).add(behind);
       this.camera.lookAt(v.position.x, v.position.y + 1.2, v.position.z);
@@ -1245,7 +1959,7 @@ export class KrassmanEngine {
     this.camera.rotation.y = this.yaw;
     this.camera.rotation.x = this.pitch;
 
-    const hit = this.world.raycast(this.camera.position, this.getLookDirection(), 8.5);
+    const hit = this.world.raycast(this.camera.position, this.getLookDirection(), 8.5, false);
     if (hit) {
       this.highlightBox.visible = true;
       this.highlightBox.position.set(hit.blockPos.x + 0.5, hit.blockPos.y + 0.5, hit.blockPos.z + 0.5);
@@ -1264,7 +1978,11 @@ export class KrassmanEngine {
       biome: this.world.getBiomeAt(this.playerPos.x, this.playerPos.z),
       loadedChunks: this.world.getLoadedChunkCount(),
       daysPlayed: this.daysPlayed,
+      timeOfDay: this.timeOfDay,
       isNight: this.isNight(),
+      raining: this.raining,
+      insideSealedVault: this.isInsideSealedShelter(this.playerPos),
+      linkedBombCount: this.nukes.linkedBombs.length,
       settings: { ...this.settings },
       health: Math.round(this.health),
       hunger: Math.round(this.hunger),
@@ -1272,9 +1990,10 @@ export class KrassmanEngine {
       inLiquid: this.inLiquid,
       activeEffects: Array.from(this.activeEffects.values()).map((e) => ({ ...e })),
       hotbar: this.hotbar,
+      bag: { ...this.bag },
       activeSlot: this.activeSlot,
       activeVehicle: this.activeVehicle,
-      nearVehicle: this.activeVehicle ? null : this.findNearestVehicle(6.5),
+      nearVehicle: this.activeVehicle ? null : this.findNearestVehicle(7.5),
       screenFlashAlpha: this.nukes.screenFlashAlpha,
       armor: { ...this.armor },
     });

@@ -1,5 +1,8 @@
 import { KrassmanEngine } from '../engine/gameEngine';
 
+/**
+ * Immediate, zero-latency touch joystick & camera swipe controls for Android 60 FPS
+ */
 export function bindTouchAndKeyboardControls(
   engine: KrassmanEngine,
   joystickZone: HTMLElement,
@@ -20,8 +23,11 @@ export function bindTouchAndKeyboardControls(
     const nx = Math.cos(angle) * clamped;
     const ny = Math.sin(angle) * clamped;
     joystickKnob.style.transform = `translate(${nx}px, ${ny}px)`;
-    engine.input.moveX = nx / maxRadius;
-    engine.input.moveZ = ny / maxRadius;
+    // Crisp deadzone so releasing or tiny thumb tremor stops cleanly at 0
+    const rx = nx / maxRadius;
+    const rz = ny / maxRadius;
+    engine.input.moveX = Math.abs(rx) < 0.08 ? 0 : rx;
+    engine.input.moveZ = Math.abs(rz) < 0.08 ? 0 : rz;
   };
 
   const resetJoystick = () => {
@@ -89,7 +95,7 @@ export function bindTouchAndKeyboardControls(
   lookZone.addEventListener('pointerup', endLook);
   lookZone.addEventListener('pointercancel', endLook);
 
-  // Keyboard fallback
+  // Desktop keyboard fallback
   const keys = new Set<string>();
   const syncKeys = () => {
     let mx = 0;
