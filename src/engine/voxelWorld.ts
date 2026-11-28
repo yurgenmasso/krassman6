@@ -1,32 +1,30 @@
 import * as THREE from 'three';
 import { BlockId } from '../types';
-import { BLOCK_CATALOG } from '../data/eras';
+import { BLOCK_CATALOG } from '../data/catalog';
 import { ATLAS_COLS, ATLAS_ROWS, getTileForFace } from './textures';
 
 export const CHUNK_SIZE = 16;
-export const CHUNKS_X = 6; // 96 blocks wide (X: Blue Base -> River -> Red Base)
+export const CHUNKS_X = 6; // 96 blocks wide (X: 0..46 green hills & forests, 46..51 beach, 52..95 deep clean ocean!)
 export const CHUNKS_Z = 4; // 64 blocks deep
 export const WORLD_X = CHUNK_SIZE * CHUNKS_X;
 export const WORLD_Y = 28;
 export const WORLD_Z = CHUNK_SIZE * CHUNKS_Z;
-export const WATER_LEVEL = 5;
-
-export const BLUE_BASE_POS = new THREE.Vector3(16, 6, 32);
-export const RED_BASE_POS = new THREE.Vector3(80, 6, 32);
+export const WATER_LEVEL = 6;
 
 interface ChunkMeshes {
   opaque: THREE.Mesh | null;
   transparent: THREE.Mesh | null;
+  emissive: THREE.Mesh | null;
 }
 
 const FACES: Array<{
   dir: [number, number, number];
   faceType: 'top' | 'bottom' | 'side';
   shade: number;
-  corners: Array<[number, number, number, number, number]>; // x, y, z, u, v
+  corners: Array<[number, number, number, number, number]>;
 }> = [
   {
-    // +Y top
+    // +Y top (1.0)
     dir: [0, 1, 0],
     faceType: 'top',
     shade: 1.0,
@@ -38,7 +36,7 @@ const FACES: Array<{
     ],
   },
   {
-    // -Y bottom
+    // -Y bottom (0.58)
     dir: [0, -1, 0],
     faceType: 'bottom',
     shade: 0.58,
@@ -50,10 +48,10 @@ const FACES: Array<{
     ],
   },
   {
-    // +X east
+    // +X east (0.74)
     dir: [1, 0, 0],
     faceType: 'side',
-    shade: 0.78,
+    shade: 0.74,
     corners: [
       [1, 0, 1, 0, 0],
       [1, 0, 0, 1, 0],
@@ -62,10 +60,10 @@ const FACES: Array<{
     ],
   },
   {
-    // -X west
+    // -X west (0.74)
     dir: [-1, 0, 0],
     faceType: 'side',
-    shade: 0.78,
+    shade: 0.74,
     corners: [
       [0, 0, 0, 0, 0],
       [0, 0, 1, 1, 0],
@@ -74,10 +72,10 @@ const FACES: Array<{
     ],
   },
   {
-    // +Z south
+    // +Z south (0.86)
     dir: [0, 0, 1],
     faceType: 'side',
-    shade: 0.88,
+    shade: 0.86,
     corners: [
       [0, 0, 1, 0, 0],
       [1, 0, 1, 1, 0],
@@ -86,10 +84,10 @@ const FACES: Array<{
     ],
   },
   {
-    // -Z north
+    // -Z north (0.86)
     dir: [0, 0, -1],
     faceType: 'side',
-    shade: 0.88,
+    shade: 0.86,
     corners: [
       [1, 0, 0, 0, 0],
       [0, 0, 0, 1, 0],
@@ -113,10 +111,11 @@ export class VoxelWorld {
   public readonly modifiedBlocks = new Map<string, BlockId>();
 
   constructor(
-    private opaqueMaterial: THREE.MeshLambertMaterial,
-    private transparentMaterial: THREE.MeshLambertMaterial
+    private opaqueMaterial: THREE.MeshBasicMaterial,
+    private transparentMaterial: THREE.MeshBasicMaterial,
+    private emissiveMaterial: THREE.MeshBasicMaterial
   ) {
-    this.generateBaseTerrain();
+    this.generateNaturalTerrain();
     this.rebuildAllChunks();
   }
 
@@ -138,7 +137,15 @@ export class VoxelWorld {
 
   public isSolid(x: number, y: number, z: number): boolean {
     const b = this.getBlock(x, y, z);
-    return b !== BlockId.Air && b !== BlockId.Water;
+    if (b === BlockId.Air) return false;
+    const meta = BLOCK_CATALOG[b];
+    return !meta?.walkThrough;
+  }
+
+  public isOpaqueSolid(x: number, y: number, z: number): boolean {
+    const b = this.getBlock(x, y, z);
+    if (b === BlockId.Air) return false;
+    return !BLOCK_CATALOG[b]?.transparent;
   }
 
   public isWater(x: number, y: number, z: number): boolean {
@@ -157,12 +164,18 @@ export class VoxelWorld {
     return 1;
   }
 
-  public setBlock(x: number, y: number, z: number, id: BlockId, recordModification = true, immediateRebuild = true) {
+  public setBlock(
+    x: number,
+    y: number,
+    z: number,
+    id: BlockId,
+    recordModification = true,
+    immediateRebuild = true
+  ) {
     const ix = Math.floor(x);
     const iy = Math.floor(y);
     const iz = Math.floor(z);
-    if (!this.inBounds(ix, iy, iz)) return;
-    if (iy === 0) return; // bedrock floor protection
+    if (!this.inBounds(ix, iy, iz) || iy === 0) return;
 
     const idx = this.index(ix, iy, iz);
     if (this.data[idx] === id) return;
@@ -180,9 +193,7 @@ export class VoxelWorld {
     if (iz % CHUNK_SIZE === 0 && cz > 0) this.markChunkDirty(cx, cz - 1);
     if (iz % CHUNK_SIZE === CHUNK_SIZE - 1 && cz < CHUNKS_Z - 1) this.markChunkDirty(cx, cz + 1);
 
-    if (immediateRebuild) {
-      this.flushDirtyChunks();
-    }
+    if (immediateRebuild) this.flushDirtyChunks();
   }
 
   private markChunkDirty(cx: number, cz: number) {
@@ -210,7 +221,7 @@ export class VoxelWorld {
   public resetTerrain() {
     this.data.fill(0);
     this.modifiedBlocks.clear();
-    this.generateBaseTerrain();
+    this.generateNaturalTerrain();
     this.rebuildAllChunks();
   }
 
@@ -230,15 +241,12 @@ export class VoxelWorld {
     return out;
   }
 
-  /**
-   * Carves a spherical crater (e.g. TNT or Nuclear explosion) and rebuilds affected chunks in one batch.
-   */
   public carveCrater(cx: number, cy: number, cz: number, radius: number): number {
     let destroyed = 0;
     const r2 = radius * radius;
     const minX = Math.max(1, Math.floor(cx - radius));
     const maxX = Math.min(WORLD_X - 2, Math.ceil(cx + radius));
-    const minY = Math.max(1, Math.floor(cy - radius * 0.75));
+    const minY = Math.max(1, Math.floor(cy - radius * 0.72));
     const maxY = Math.min(WORLD_Y - 1, Math.ceil(cy + radius));
     const minZ = Math.max(1, Math.floor(cz - radius));
     const maxZ = Math.min(WORLD_Z - 2, Math.ceil(cz + radius));
@@ -251,8 +259,8 @@ export class VoxelWorld {
           const dz = z - cz;
           if (dx * dx + dy * dy + dz * dz <= r2) {
             const b = this.getBlock(x, y, z);
-            if (b !== BlockId.Air && b !== BlockId.Water && b !== BlockId.BlueCore && b !== BlockId.RedCore) {
-              const target = y <= WATER_LEVEL && x >= 37 && x <= 59 ? BlockId.Water : BlockId.Air;
+            if (b !== BlockId.Air && b !== BlockId.Water) {
+              const target = y <= WATER_LEVEL && x >= 48 ? BlockId.Water : BlockId.Air;
               this.setBlock(x, y, z, target, true, false);
               destroyed++;
             }
@@ -264,44 +272,50 @@ export class VoxelWorld {
     return destroyed;
   }
 
-  private generateBaseTerrain() {
-    // Deterministic heightmap: Blue plateau (left), navigable river/sea (center), Red plateau (right)
+  /**
+   * Natural creative world:
+   * - X: 0..45 lush rolling green hills + flat creative building meadow + oak forests
+   * - X: 46..51 golden sandy beach
+   * - X: 52..95 wide, deep, 100% clean ocean (ZERO pre-placed boats or floating objects!)
+   */
+  private generateNaturalTerrain() {
     for (let x = 0; x < WORLD_X; x++) {
       for (let z = 0; z < WORLD_Z; z++) {
-        const riverCenter = 48 + Math.sin(z * 0.09) * 3.5;
-        const distRiver = Math.abs(x - riverCenter);
+        const coastLine = 49 + Math.sin(z * 0.08) * 3.2;
+        let height = 7;
 
-        let height = 5;
-        if (distRiver < 6.5) {
-          // Navigable river/sea channel
+        if (x > coastLine + 3) {
+          // Deep clean ocean
           height = 2;
-        } else if (distRiver < 9.5) {
-          // Sandy beach
-          height = 5;
+        } else if (x > coastLine - 3) {
+          // Gentle sandy beach slope into water
+          const t = (x - (coastLine - 3)) / 6;
+          height = Math.round(7 - t * 4.2);
         } else {
-          const wave = Math.sin(x * 0.12) * Math.cos(z * 0.11) * 1.6 + Math.sin((x + z) * 0.07) * 1.1;
-          height = Math.round(5.6 + wave);
+          // Rolling green hills + smooth meadow around spawn (x=28, z=32)
+          const hill =
+            Math.sin(x * 0.11) * Math.cos(z * 0.1) * 2.2 +
+            Math.sin((x + z) * 0.065) * 1.4;
+          height = Math.round(7.4 + hill);
+
+          // Nice flat creative building meadow near spawn
+          const dMeadow = Math.hypot(x - 28, z - 32);
+          if (dMeadow < 12) {
+            height = 7;
+          }
         }
 
-        // Flatten Blue Base plateau
-        const dBlue = Math.hypot(x - BLUE_BASE_POS.x, z - BLUE_BASE_POS.z);
-        if (dBlue < 13) height = 5;
-
-        // Flatten Red Base plateau
-        const dRed = Math.hypot(x - RED_BASE_POS.x, z - RED_BASE_POS.z);
-        if (dRed < 13) height = 5;
-
-        // Fill vertical column
+        const isBeach = x > coastLine - 4 && height <= WATER_LEVEL + 1;
         for (let y = 0; y <= height; y++) {
           let b = BlockId.Stone;
           if (y === 0) b = BlockId.Stone;
-          else if (y < height - 1) b = BlockId.Stone;
-          else if (y === height - 1) b = distRiver < 9.5 ? BlockId.Sand : BlockId.Dirt;
-          else if (y === height) b = distRiver < 9.5 ? BlockId.Sand : BlockId.Grass;
+          else if (y < height - 2) b = BlockId.Stone;
+          else if (y < height) b = isBeach ? BlockId.Sand : BlockId.Dirt;
+          else b = isBeach ? BlockId.Sand : BlockId.Grass;
           this.data[this.index(x, y, z)] = b;
         }
 
-        // Fill river/sea water up to WATER_LEVEL
+        // Fill ocean water up to WATER_LEVEL
         if (height < WATER_LEVEL) {
           for (let y = height + 1; y <= WATER_LEVEL; y++) {
             this.data[this.index(x, y, z)] = BlockId.Water;
@@ -310,69 +324,16 @@ export class VoxelWorld {
       }
     }
 
-    // Build two strategic stone bridges across the river (at z=17..20 and z=44..47)
-    for (const bridgeZ of [18, 45]) {
-      for (let x = 36; x <= 60; x++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          const z = bridgeZ + dz;
-          this.data[this.index(x, WATER_LEVEL + 1, z)] = BlockId.Stone;
-          if (Math.abs(dz) === 1 && x % 4 === 0) {
-            this.data[this.index(x, WATER_LEVEL + 2, z)] = BlockId.Wood;
-          }
-        }
-      }
-    }
-
-    // Place decorative voxel trees & metal ore nodes outside base clearings
+    // Scenic forest trees away from spawn meadow & beach
     const treeCoords: Array<[number, number]> = [
-      [8, 10], [15, 12], [25, 9], [31, 16], [10, 52], [22, 54], [30, 48], [6, 30], [28, 28],
-      [66, 12], [74, 10], [86, 14], [68, 52], [82, 54], [90, 44], [65, 36],
+      [8, 10], [15, 8], [22, 12], [35, 10], [41, 15],
+      [10, 22], [14, 34], [8, 46], [16, 52], [25, 54],
+      [36, 50], [42, 44], [38, 22], [12, 40], [20, 18],
     ];
     for (const [tx, tz] of treeCoords) {
       const sy = this.getSurfaceY(tx, tz);
       if (this.getBlock(tx, sy - 1, tz) === BlockId.Grass) {
         this.placeTree(tx, sy, tz);
-      }
-    }
-
-    // Metal / Gold ore outcrops
-    const oreSpots: Array<[number, number]> = [
-      [12, 20], [24, 42], [32, 34], [64, 24], [72, 46], [86, 26],
-    ];
-    for (const [ox, oz] of oreSpots) {
-      const sy = this.getSurfaceY(ox, oz);
-      for (let dx = 0; dx <= 1; dx++) {
-        for (let dz = 0; dz <= 1; dz++) {
-          this.data[this.index(ox + dx, sy, oz + dz)] = BlockId.GoldOre;
-        }
-      }
-      this.data[this.index(ox, sy + 1, oz)] = BlockId.Stone;
-    }
-
-    // Starter Blue Base marker platform + small wooden hut
-    this.buildBasePlatform(BLUE_BASE_POS.x, BLUE_BASE_POS.z, BlockId.BlueCore, BlockId.Planks);
-
-    // Starter Red Base marker platform + enemy fort walls
-    this.buildBasePlatform(RED_BASE_POS.x, RED_BASE_POS.z, BlockId.RedCore, BlockId.CastleStone);
-  }
-
-  private buildBasePlatform(cx: number, cz: number, coreBlock: BlockId, wallBlock: BlockId) {
-    const bx = Math.floor(cx);
-    const bz = Math.floor(cz);
-    for (let dx = -3; dx <= 3; dx++) {
-      for (let dz = -3; dz <= 3; dz++) {
-        this.data[this.index(bx + dx, 5, bz + dz)] = BlockId.Stone;
-      }
-    }
-    // Central core monument
-    for (let y = 6; y <= 8; y++) {
-      this.data[this.index(bx, y, bz)] = coreBlock;
-    }
-    // Corner pillars
-    for (const sx of [-3, 3]) {
-      for (const sz of [-3, 3]) {
-        this.data[this.index(bx + sx, 6, bz + sz)] = wallBlock;
-        this.data[this.index(bx + sx, 7, bz + sz)] = wallBlock;
       }
     }
   }
@@ -400,6 +361,45 @@ export class VoxelWorld {
     }
   }
 
+  /**
+   * Simple 0-GPU-cost corner Ambient Occlusion for crisp Minecraft-style voxel depth
+   */
+  private vertexAO(
+    x: number,
+    y: number,
+    z: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    vx: number,
+    vy: number,
+    vz: number
+  ): number {
+    const sx = vx === 0 ? -1 : 1;
+    const sy = vy === 0 ? -1 : 1;
+    const sz = vz === 0 ? -1 : 1;
+
+    let occ = 0;
+    if (ny !== 0) {
+      const side1 = this.isOpaqueSolid(x + sx, y + ny, z) ? 1 : 0;
+      const side2 = this.isOpaqueSolid(x, y + ny, z + sz) ? 1 : 0;
+      const corner = this.isOpaqueSolid(x + sx, y + ny, z + sz) ? 1 : 0;
+      occ = side1 && side2 ? 3 : side1 + side2 + corner;
+    } else if (nx !== 0) {
+      const side1 = this.isOpaqueSolid(x + nx, y + sy, z) ? 1 : 0;
+      const side2 = this.isOpaqueSolid(x + nx, y, z + sz) ? 1 : 0;
+      const corner = this.isOpaqueSolid(x + nx, y + sy, z + sz) ? 1 : 0;
+      occ = side1 && side2 ? 3 : side1 + side2 + corner;
+    } else {
+      const side1 = this.isOpaqueSolid(x + sx, y, z + nz) ? 1 : 0;
+      const side2 = this.isOpaqueSolid(x, y + sy, z + nz) ? 1 : 0;
+      const corner = this.isOpaqueSolid(x + sx, y + sy, z + nz) ? 1 : 0;
+      occ = side1 && side2 ? 3 : side1 + side2 + corner;
+    }
+
+    return 1 - occ * 0.11;
+  }
+
   private buildChunk(cx: number, cz: number) {
     const key = `${cx},${cz}`;
     const existing = this.chunks.get(key);
@@ -412,25 +412,32 @@ export class VoxelWorld {
         this.group.remove(existing.transparent);
         existing.transparent.geometry.dispose();
       }
+      if (existing.emissive) {
+        this.group.remove(existing.emissive);
+        existing.emissive.geometry.dispose();
+      }
     }
 
     const opPos: number[] = [];
-    const opNorm: number[] = [];
     const opUv: number[] = [];
     const opCol: number[] = [];
     const opIdx: number[] = [];
 
     const trPos: number[] = [];
-    const trNorm: number[] = [];
     const trUv: number[] = [];
     const trCol: number[] = [];
     const trIdx: number[] = [];
+
+    const emPos: number[] = [];
+    const emUv: number[] = [];
+    const emCol: number[] = [];
+    const emIdx: number[] = [];
 
     const startX = cx * CHUNK_SIZE;
     const startZ = cz * CHUNK_SIZE;
     const du = 1 / ATLAS_COLS;
     const dv = 1 / ATLAS_ROWS;
-    const eps = 0.0015; // prevent atlas bleeding
+    const eps = 0.0015;
 
     for (let x = startX; x < startX + CHUNK_SIZE; x++) {
       for (let y = 0; y < WORLD_Y; y++) {
@@ -440,12 +447,12 @@ export class VoxelWorld {
 
           const meta = BLOCK_CATALOG[block];
           const isTrans = !!meta?.transparent;
+          const isEmissive = !!meta?.emissive;
 
-          const pos = isTrans ? trPos : opPos;
-          const norm = isTrans ? trNorm : opNorm;
-          const uv = isTrans ? trUv : opUv;
-          const col = isTrans ? trCol : opCol;
-          const idx = isTrans ? trIdx : opIdx;
+          const pos = isEmissive ? emPos : isTrans ? trPos : opPos;
+          const uv = isEmissive ? emUv : isTrans ? trUv : opUv;
+          const col = isEmissive ? emCol : isTrans ? trCol : opCol;
+          const idx = isEmissive ? emIdx : isTrans ? trIdx : opIdx;
 
           for (const face of FACES) {
             const nx = x + face.dir[0];
@@ -457,7 +464,7 @@ export class VoxelWorld {
               const nTrans = !!BLOCK_CATALOG[neighbor]?.transparent;
               if (!isTrans && !nTrans) continue;
               if (isTrans && neighbor === block) continue;
-              // Prevent Z-fighting between water and adjacent opaque solid blocks
+              // Eliminate water vs solid Z-fighting completely
               if (block === BlockId.Water && !nTrans) continue;
             }
 
@@ -466,7 +473,6 @@ export class VoxelWorld {
             const tRow = Math.floor(tile / ATLAS_COLS);
             const u0 = tCol * du + eps;
             const u1 = (tCol + 1) * du - eps;
-            // Canvas Y=0 is top, WebGL UV v=1 is top
             const vTop = 1 - tRow * dv - eps;
             const vBot = 1 - (tRow + 1) * dv + eps;
 
@@ -475,9 +481,12 @@ export class VoxelWorld {
 
             for (const [vx, vy, vz, cu, cv] of face.corners) {
               pos.push(x + vx, y + vy + (vy === 1 ? yOffset : 0), z + vz);
-              norm.push(face.dir[0], face.dir[1], face.dir[2]);
               uv.push(cu === 0 ? u0 : u1, cv === 0 ? vBot : vTop);
-              col.push(face.shade, face.shade, face.shade);
+              const ao = isTrans || isEmissive
+                ? 1.0
+                : this.vertexAO(x, y, z, face.dir[0], face.dir[1], face.dir[2], vx, vy, vz);
+              const s = isEmissive ? 1.0 : face.shade * ao;
+              col.push(s, s, s);
             }
 
             idx.push(baseVert, baseVert + 1, baseVert + 2, baseVert, baseVert + 2, baseVert + 3);
@@ -488,16 +497,14 @@ export class VoxelWorld {
 
     const createMesh = (
       p: number[],
-      n: number[],
       u: number[],
       c: number[],
       i: number[],
-      mat: THREE.MeshLambertMaterial
+      mat: THREE.MeshBasicMaterial
     ): THREE.Mesh | null => {
       if (p.length === 0) return null;
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
-      geo.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3));
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(u, 2));
       geo.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
       geo.setIndex(i);
@@ -508,14 +515,12 @@ export class VoxelWorld {
     };
 
     this.chunks.set(key, {
-      opaque: createMesh(opPos, opNorm, opUv, opCol, opIdx, this.opaqueMaterial),
-      transparent: createMesh(trPos, trNorm, trUv, trCol, trIdx, this.transparentMaterial),
+      opaque: createMesh(opPos, opUv, opCol, opIdx, this.opaqueMaterial),
+      transparent: createMesh(trPos, trUv, trCol, trIdx, this.transparentMaterial),
+      emissive: createMesh(emPos, emUv, emCol, emIdx, this.emissiveMaterial),
     });
   }
 
-  /**
-   * Fast step-raycast into voxel grid for block breaking/placing.
-   */
   public raycast(origin: THREE.Vector3, direction: THREE.Vector3, maxDist = 8.5): VoxelHit | null {
     const step = 0.08;
     const pos = origin.clone();

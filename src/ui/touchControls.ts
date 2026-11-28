@@ -1,8 +1,8 @@
 import { KrassmanEngine } from '../engine/gameEngine';
 
 /**
- * Sets up responsive mobile touch controls (virtual left joystick + right-side camera drag)
- * plus keyboard & mouse fallback for desktop/emulator testing.
+ * Minimalist mobile touch controls (square virtual joystick + smooth right camera swipe + quick tap)
+ * plus keyboard fallback for desktop testing.
  */
 export function bindTouchAndKeyboardControls(
   engine: KrassmanEngine,
@@ -13,7 +13,7 @@ export function bindTouchAndKeyboardControls(
   let joyTouchId: number | null = null;
   let joyCenterX = 0;
   let joyCenterY = 0;
-  const maxRadius = 42;
+  const maxRadius = 38;
 
   const updateJoystick = (clientX: number, clientY: number) => {
     const dx = clientX - joyCenterX;
@@ -60,10 +60,12 @@ export function bindTouchAndKeyboardControls(
     if (e.pointerId === joyTouchId) resetJoystick();
   });
 
-  // Right-side camera drag zone
+  // Right-side camera swipe + short tap to place/use!
   let lookPointerId: number | null = null;
   let lastX = 0;
   let lastY = 0;
+  let downTime = 0;
+  let totalDrag = 0;
 
   lookZone.addEventListener('pointerdown', (e) => {
     if (lookPointerId !== null) return;
@@ -72,6 +74,8 @@ export function bindTouchAndKeyboardControls(
     lookPointerId = e.pointerId;
     lastX = e.clientX;
     lastY = e.clientY;
+    downTime = performance.now();
+    totalDrag = 0;
   });
 
   lookZone.addEventListener('pointermove', (e) => {
@@ -81,18 +85,22 @@ export function bindTouchAndKeyboardControls(
     const dy = e.clientY - lastY;
     lastX = e.clientX;
     lastY = e.clientY;
+    totalDrag += Math.hypot(dx, dy);
     engine.lookBy(dx, dy);
   });
 
   const endLook = (e: PointerEvent) => {
-    if (e.pointerId === lookPointerId) {
-      lookPointerId = null;
+    if (e.pointerId !== lookPointerId) return;
+    lookPointerId = null;
+    // Quick short tap on viewport places/interacts cleanly
+    if (totalDrag < 8 && performance.now() - downTime < 220 && !engine.paused) {
+      engine.performUseOrPlace();
     }
   };
   lookZone.addEventListener('pointerup', endLook);
   lookZone.addEventListener('pointercancel', endLook);
 
-  // Desktop keyboard fallback (WASD + Arrows + Space + Shift + E + Q)
+  // Desktop keyboard fallback
   const keys = new Set<string>();
   const syncKeys = () => {
     let mx = 0;
@@ -105,18 +113,24 @@ export function bindTouchAndKeyboardControls(
       engine.input.moveX = mx;
       engine.input.moveZ = mz;
     }
-    engine.input.jump = keys.has('Space');
-    engine.input.flyUp = keys.has('Space') || keys.has('KeyR');
-    engine.input.flyDown = keys.has('KeyF') || keys.has('ControlLeft');
-    engine.input.nitro = keys.has('ShiftLeft') || keys.has('ShiftRight');
+    engine.input.up = keys.has('Space');
+    engine.input.down = keys.has('ShiftLeft') || keys.has('KeyC');
+    engine.input.sprint = keys.has('ControlLeft') || keys.has('KeyR');
+    engine.input.nitro = keys.has('ShiftRight') || keys.has('KeyN');
   };
 
   window.addEventListener('keydown', (e) => {
     if (engine.paused) return;
+    if (e.code === 'Space' && !e.repeat) engine.handleUpButtonTap();
     keys.add(e.code);
-    if (e.code === 'KeyE') engine.performPlaceAction();
-    if (e.code === 'KeyQ') engine.performBreakAction();
+    if (e.code === 'KeyE') engine.performUseOrPlace();
+    if (e.code === 'KeyQ') engine.performBreak();
     if (e.code === 'KeyV') engine.toggleVehicleMount();
+    if (e.code === 'KeyF') engine.toggleFlight();
+    if (e.code.startsWith('Digit')) {
+      const n = Number(e.code.replace('Digit', '')) - 1;
+      if (n >= 0 && n < 9) engine.selectHotbarSlot(n);
+    }
     syncKeys();
   });
 

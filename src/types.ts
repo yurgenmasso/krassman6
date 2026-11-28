@@ -1,36 +1,43 @@
-export type Difficulty = 'facil' | 'normal' | 'dificil';
-
-export interface Resources {
-  wood: number;
-  stone: number;
-  metal: number;
-  energy: number;
-}
-
 export enum BlockId {
   Air = 0,
   Grass = 1,
   Dirt = 2,
-  Stone = 3,
-  Wood = 4,
-  Planks = 5,
-  Sand = 6,
-  Water = 7,
-  Leaves = 8,
-  Bronze = 9,
-  CastleStone = 10,
-  Brick = 11,
-  Steel = 12,
-  Asphalt = 13,
-  Glass = 14,
-  Bunker = 15,
-  TNT = 16,
-  NukeBlock = 17,
-  NeonTitanium = 18,
-  BioGlow = 19,
-  BlueCore = 20,
-  RedCore = 21,
-  GoldOre = 22,
+  Wood = 3,
+  Planks = 4,
+  Stone = 5,
+  Cobble = 6,
+  Brick = 7,
+  Sand = 8,
+  Water = 9,
+  Leaves = 10,
+  Glass = 11,
+  DoorClosed = 12,
+  DoorOpen = 13,
+  Fence = 14,
+  Stairs = 15,
+  GoldBlock = 16,
+  IronBlock = 17,
+  DiamondBlock = 18,
+  EmeraldBlock = 19,
+  RedBlock = 20,
+  BlueBlock = 21,
+  YellowBlock = 22,
+  GreenBlock = 23,
+  PurpleBlock = 24,
+  WhiteBlock = 25,
+  Lantern = 26,
+  Asphalt = 27,
+  TNT = 28,
+  SmallNuke = 29,
+  MegaNuke = 30,
+  Custom1 = 31,
+  Custom2 = 32,
+  Custom3 = 33,
+  Custom4 = 34,
+  Custom5 = 35,
+  Custom6 = 36,
+  Custom7 = 37,
+  Custom8 = 38,
 }
 
 export type FurnitureId =
@@ -38,91 +45,57 @@ export type FurnitureId =
   | 'mesa'
   | 'silla'
   | 'sofa'
+  | 'lampara'
   | 'cofre'
-  | 'escritorio_moderno'
-  | 'capsula_bio';
+  | 'horno'
+  | 'yunque';
 
-export type BuildingId =
-  | 'centro_mando'
-  | 'cuartel'
-  | 'recolector'
-  | 'torre_defensiva'
-  | 'laboratorio_genetico';
+export type VehicleId = 'carro_urbano' | 'super_car' | 'avion' | 'barco';
 
-export type VehicleDomain = 'water' | 'land' | 'air';
+export type NukeId = 'tnt' | 'nuke_small' | 'nuke_mega' | 'nuke_missile';
 
-export type VehicleId =
-  | 'barco_remo'
-  | 'galeon'
-  | 'barco_vapor'
-  | 'auto_clasico'
-  | 'carro_urbano'
-  | 'tanque'
-  | 'avion_clasico'
-  | 'caza'
-  | 'super_car'
-  | 'dron'
-  | 'avion_hipersonico';
+export type NpcId =
+  | 'aldeano_herrero'
+  | 'aldeano_granjero'
+  | 'aldeano_bibliotecario'
+  | 'aldeano_constructor'
+  | 'guerrero_caballero'
+  | 'guerrero_enemigo';
 
-export type WeaponId = 'tnt_pesada' | 'bomba_nuclear' | 'misil_nuclear';
-
-export type InventoryCategory =
-  | 'bloques'
+export type InventoryTab =
+  | 'construccion'
   | 'muebles'
-  | 'edificios'
   | 'vehiculos'
-  | 'armas';
+  | 'nucleares'
+  | 'aldeanos'
+  | 'creaciones';
 
-export interface TroopConfig {
+export type ItemKind = 'block' | 'furniture' | 'vehicle' | 'nuke' | 'npc';
+
+export interface HotbarItem {
+  kind: ItemKind;
   id: string;
   name: string;
-  era: number;
-  hp: number;
-  damage: number;
-  speed: number;
-  range: number;
-  cost: Partial<Resources>;
-  color: number;
-  accentColor: number;
-  scale: number;
-  ranged: boolean;
-  bioRegen?: number;
+  icon: string;
+  blockId?: BlockId;
+  color?: string;
 }
 
-export interface EraConfig {
-  id: number; // 1..10
-  name: string;
-  subtitle: string;
-  badgeColor: string;
-  skyColor: number;
-  fogColor: number;
-  cost: Resources;
-  educationalCard: {
-    title: string;
-    period: string;
-    summary: string;
-    funFact: string;
-    unlockedHighlights: string[];
-  };
-  unlocks: {
-    blocks: BlockId[];
-    furniture: FurnitureId[];
-    buildings: BuildingId[];
-    vehicles: VehicleId[];
-    weapons: WeaponId[];
-  };
-  troop: TroopConfig;
+export type ArmorSlot = 'casco' | 'pechera' | 'pantalon' | 'botas';
+export type ArmorTier = 'none' | 'cuero' | 'hierro' | 'oro' | 'diamante';
+
+export interface ArmorSet {
+  casco: ArmorTier;
+  pechera: ArmorTier;
+  pantalon: ArmorTier;
+  botas: ArmorTier;
 }
 
-export interface BlockMeta {
-  id: BlockId;
+export interface CustomBlockDef {
+  slot: number; // 0..7 -> BlockId.Custom1..Custom8
+  blockId: BlockId;
   name: string;
-  iconColor: string;
-  era: number;
-  transparent?: boolean;
-  liquid?: boolean;
-  hardness: number;
-  cost?: Partial<Resources>;
+  pixels: string[]; // length 256 (16x16 hex colors)
 }
 
 export interface PlacedFurnitureRecord {
@@ -132,32 +105,37 @@ export interface PlacedFurnitureRecord {
   y: number;
   z: number;
   rotY: number;
+  lit?: boolean;
 }
 
-export interface PlacedBuildingRecord {
+export interface PlacedNpcRecord {
   id: string;
-  type: BuildingId;
-  team: 'blue' | 'red';
+  type: NpcId;
   x: number;
   y: number;
   z: number;
-  hp: number;
-  maxHp: number;
-  era: number;
 }
 
-export interface SaveData {
-  version: number;
+export interface CreativeChallenge {
+  id: string;
+  icon: string;
+  title: string;
+  description: string;
+}
+
+export interface SaveDataV2 {
+  version: 2;
   timestamp: number;
-  difficulty: Difficulty;
-  playerEra: number;
-  enemyEra: number;
-  freePractice: boolean;
-  resources: Resources;
-  playerPos: { x: number; y: number; z: number; yaw: number; pitch: number };
-  blueBaseHp: number;
-  redBaseHp: number;
+  daysPlayed: number;
+  timeOfDay: number; // 0..1 (0.25 = noon, 0.75 = midnight)
+  rainEnabled: boolean;
+  playerPos: { x: number; y: number; z: number; yaw: number; pitch: number; flying: boolean };
+  hotbar: HotbarItem[];
+  activeSlot: number;
+  armor: ArmorSet;
+  customBlocks: CustomBlockDef[];
+  completedChallenges: string[];
   modifiedBlocks: Array<[number, number, number, BlockId]>;
   furniture: PlacedFurnitureRecord[];
-  buildings: PlacedBuildingRecord[];
+  npcs: PlacedNpcRecord[];
 }

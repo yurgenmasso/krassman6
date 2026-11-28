@@ -1,107 +1,80 @@
 import * as THREE from 'three';
 import {
+  ArmorSet,
+  ArmorSlot,
+  ArmorTier,
   BlockId,
-  BuildingId,
-  Difficulty,
+  CustomBlockDef,
   FurnitureId,
-  InventoryCategory,
-  PlacedBuildingRecord,
+  HotbarItem,
+  NpcId,
+  NukeId,
   PlacedFurnitureRecord,
-  Resources,
-  SaveData,
-  TroopConfig,
+  PlacedNpcRecord,
+  SaveDataV2,
   VehicleId,
-  WeaponId,
 } from '../types';
-import { BLOCK_CATALOG, ERAS, getEra } from '../data/eras';
-import { createVoxelAtlas } from './textures';
-import { BLUE_BASE_POS, RED_BASE_POS, VoxelWorld, WATER_LEVEL, WORLD_X, WORLD_Z } from './voxelWorld';
-import { BUILDING_CATALOG, createBuildingMesh, LiveBuilding } from './buildings';
-import { createFurnitureMesh, FURNITURE_CATALOG } from '../mods/furniture';
+import { BLOCK_CATALOG, DEFAULT_HOTBAR } from '../data/catalog';
+import { createVoxelAtlas, VoxelAtlasBundle } from './textures';
+import { VoxelWorld, WATER_LEVEL, WORLD_X, WORLD_Z } from './voxelWorld';
+import { createFurnitureMesh, FURNITURE_CATALOG, setLampLit } from '../mods/furniture';
 import { createVehicleMesh, LiveVehicle, VEHICLE_CATALOG } from '../mods/vehicles';
-import { NukeSystem, WEAPON_CATALOG } from '../mods/nukes';
-import { EnemyAI } from '../ai/enemyAI';
+import { NUKE_CATALOG, NukeSystem } from '../mods/nukes';
+import { createNpcMesh, LiveNpc, NPC_CATALOG } from '../mods/npcs';
 import { sfx } from '../audio/sfx';
 
-const SAVE_KEY = 'krassman6_save_v1';
+const SAVE_KEY = 'krassman6_save_v2';
 
 function disposeObject3D(obj: THREE.Object3D) {
   obj.traverse((child) => {
     const mesh = child as THREE.Mesh;
     if (mesh.geometry) mesh.geometry.dispose();
     if (mesh.material) {
-      if (Array.isArray(mesh.material)) {
-        mesh.material.forEach((m) => m.dispose());
-      } else {
-        mesh.material.dispose();
-      }
+      if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
+      else mesh.material.dispose();
     }
   });
 }
 
-interface TroopUnit {
-  id: string;
-  team: 'blue' | 'red';
-  cfg: TroopConfig;
-  mesh: THREE.Group;
-  position: THREE.Vector3;
-  hp: number;
-  maxHp: number;
-  attackCooldown: number;
-}
-
-interface Projectile {
-  mesh: THREE.Mesh;
-  start: THREE.Vector3;
-  target: THREE.Vector3;
-  progress: number;
-  speed: number;
-}
-
 export interface EngineSnapshot {
-  playerEra: number;
-  enemyEra: number;
-  difficulty: Difficulty;
-  freePractice: boolean;
-  resources: Resources;
-  blueBaseHp: number;
-  blueBaseMaxHp: number;
-  redBaseHp: number;
-  redBaseMaxHp: number;
-  allyCount: number;
-  enemyCount: number;
+  coords: { x: number; y: number; z: number };
+  daysPlayed: number;
+  timeOfDay: number;
+  isNight: boolean;
+  rainEnabled: boolean;
+  flying: boolean;
+  inWater: boolean;
+  sprinting: boolean;
+  hotbar: HotbarItem[];
+  activeSlot: number;
   activeVehicle: LiveVehicle | null;
   nearVehicle: LiveVehicle | null;
   screenFlashAlpha: number;
-  paused: boolean;
-  warEnded: 'none' | 'victory' | 'defeat';
-  sandboxAfterWin: boolean;
-  playerPos: { x: number; z: number; yaw: number };
-  redBasePos: { x: number; z: number };
-  blueBasePos: { x: number; z: number };
-  troopsMini: Array<{ x: number; z: number; team: 'blue' | 'red' }>;
+  armor: ArmorSet;
+  completedChallenges: string[];
 }
 
 export interface EngineCallbacks {
   onSnapshot: (snap: EngineSnapshot) => void;
-  onEraEvolved: (eraId: number) => void;
-  onToast: (msg: string, tone?: 'info' | 'warn' | 'success' | 'danger') => void;
-  onWarResult: (result: 'victory' | 'defeat') => void;
+  onToast: (msg: string) => void;
 }
 
 export class KrassmanEngine {
   public readonly scene = new THREE.Scene();
   public readonly camera: THREE.PerspectiveCamera;
   public readonly renderer: THREE.WebGLRenderer;
+  public readonly atlas: VoxelAtlasBundle;
   public readonly world: VoxelWorld;
-  public readonly tilePreviews: Map<BlockId, string>;
 
   // Player state
-  public playerPos = new THREE.Vector3(BLUE_BASE_POS.x - 4, 6, BLUE_BASE_POS.z + 4);
+  public playerPos = new THREE.Vector3(28.5, 8, 32.5);
   public playerVel = new THREE.Vector3();
-  public yaw = -Math.PI / 2; // facing +X towards river and Red Base
-  public pitch = -0.15;
+  public yaw = -Math.PI / 2; // facing toward the sandy beach & clean ocean
+  public pitch = -0.1;
   public isGrounded = false;
+  public flying = false;
+  public inWater = false;
+  private wasInWater = false;
   private bobPhase = 0;
   private bobOffset = 0;
 
@@ -109,117 +82,107 @@ export class KrassmanEngine {
   public input = {
     moveX: 0,
     moveZ: 0,
-    jump: false,
-    flyUp: false,
-    flyDown: false,
+    up: false,
+    down: false,
+    sprint: false,
     nitro: false,
   };
 
-  // Selection state
-  public selectedCategory: InventoryCategory = 'bloques';
-  public selectedBlock: BlockId = BlockId.Wood;
-  public selectedFurniture: FurnitureId = 'cama';
-  public selectedBuilding: BuildingId = 'recolector';
-  public selectedVehicle: VehicleId = 'barco_remo';
-  public selectedWeapon: WeaponId = 'misil_nuclear';
-
-  // Game progression
-  public playerEra = 1;
-  public difficulty: Difficulty = 'normal';
-  public freePractice = false;
-  public resources: Resources = { wood: 90, stone: 60, metal: 25, energy: 10 };
-  public blueBaseHp = 1000;
-  public blueBaseMaxHp = 1000;
-  public redBaseHp = 1000;
-  public redBaseMaxHp = 1000;
-  public paused = true;
-  public warEnded: 'none' | 'victory' | 'defeat' = 'none';
-  public sandboxAfterWin = false;
+  // Creative World State
+  public daysPlayed = 1;
+  public timeOfDay = 0.22; // bright morning/daylight
+  public rainEnabled = false;
+  public hotbar: HotbarItem[] = DEFAULT_HOTBAR.map((i) => ({ ...i }));
+  public activeSlot = 0;
+  public armor: ArmorSet = { casco: 'none', pechera: 'none', pantalon: 'none', botas: 'none' };
+  public customBlocks: CustomBlockDef[] = [];
+  public completedChallenges: string[] = [];
+  public paused = false;
 
   // Entities
   private furnitureRecords: PlacedFurnitureRecord[] = [];
   private furnitureMeshes = new Map<string, THREE.Group>();
-  private buildings: LiveBuilding[] = [];
   private vehicles: LiveVehicle[] = [];
   public activeVehicle: LiveVehicle | null = null;
-  private troops: TroopUnit[] = [];
-  private projectiles: Projectile[] = [];
+  private npcs: LiveNpc[] = [];
   private nukes: NukeSystem;
-  private enemyAI: EnemyAI;
 
   // Visual helpers
   private highlightBox: THREE.LineSegments;
-  private dirLight: THREE.DirectionalLight;
-  private hemiLight: THREE.HemisphereLight;
+  private rainPoints: THREE.Points;
+  private rainPositions: Float32Array;
   private clock = new THREE.Clock();
   private rafId = 0;
   private hudTimer = 0;
-  private resourceTimer = 0;
   private saveTimer = 0;
   private engineSoundTimer = 0;
+  private lastUpTapTime = 0;
 
   constructor(private container: HTMLElement, private callbacks: EngineCallbacks) {
     this.camera = new THREE.PerspectiveCamera(
-      65,
+      68,
       container.clientWidth / Math.max(1, container.clientHeight),
       0.2,
-      260
+      220
     );
 
+    // Maximum mobile 60 FPS configuration
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
       powerPreference: 'high-performance',
     });
-    // Strict mid-range Android optimization: max pixelRatio = 2
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.shadowMap.enabled = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(this.renderer.domElement);
 
-    // Lighting
-    this.hemiLight = new THREE.HemisphereLight(0xffffff, 0x334155, 0.85);
-    this.scene.add(this.hemiLight);
-    this.dirLight = new THREE.DirectionalLight(0xfffbeb, 0.9);
-    this.dirLight.position.set(40, 75, 25);
-    this.scene.add(this.dirLight);
-
-    // Procedural voxel texture atlas & chunked world
-    const atlas = createVoxelAtlas();
-    this.tilePreviews = atlas.tilePreviews;
-    this.world = new VoxelWorld(atlas.opaqueMaterial, atlas.transparentMaterial);
+    // Procedural voxel texture atlas & AO chunked world
+    this.atlas = createVoxelAtlas();
+    this.world = new VoxelWorld(
+      this.atlas.opaqueMaterial,
+      this.atlas.transparentMaterial,
+      this.atlas.emissiveMaterial
+    );
     this.scene.add(this.world.group);
 
-    // Selection wireframe cube
-    const boxGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.02, 1.02, 1.02));
+    // Wireframe block selector
+    const boxGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.015, 1.015, 1.015));
     this.highlightBox = new THREE.LineSegments(
       boxGeo,
-      new THREE.LineBasicMaterial({ color: 0xfacc15 })
+      new THREE.LineBasicMaterial({ color: 0xffffff })
     );
     this.highlightBox.visible = false;
     this.scene.add(this.highlightBox);
 
-    // Nuclear weapons system
-    this.nukes = new NukeSystem(this.scene, this.world, (center, radius, damage) => {
-      this.applyExplosionDamage(center, radius, damage);
+    // Pooled lightweight rain particle system (zero allocations per frame)
+    const rainCount = 300;
+    this.rainPositions = new Float32Array(rainCount * 3);
+    for (let i = 0; i < rainCount; i++) {
+      this.rainPositions[i * 3] = (Math.random() - 0.5) * 34;
+      this.rainPositions[i * 3 + 1] = Math.random() * 18;
+      this.rainPositions[i * 3 + 2] = (Math.random() - 0.5) * 34;
+    }
+    const rainGeo = new THREE.BufferGeometry();
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(this.rainPositions, 3));
+    const rainMat = new THREE.PointsMaterial({
+      color: 0xbae6fd,
+      size: 0.16,
+      transparent: true,
+      opacity: 0.72,
     });
+    this.rainPoints = new THREE.Points(rainGeo, rainMat);
+    this.rainPoints.visible = false;
+    this.scene.add(this.rainPoints);
 
-    // Enemy AI
-    this.enemyAI = new EnemyAI({
-      onSpawnEnemyWave: (era, count) => this.spawnEnemyWave(era, count),
-      onEnemyEraUp: (era, name) => {
-        sfx.playAlert();
-        this.callbacks.onToast(`⚠️ La Base Roja avanzó a Era ${era}: ${name}`, 'warn');
-        this.upgradeRedBaseVisual(era);
-      },
-      onBuildEnemyTower: (era) => {
-        const tx = RED_BASE_POS.x - 6 - Math.random() * 4;
-        const tz = RED_BASE_POS.z + (Math.random() > 0.5 ? 7 : -7);
-        const ty = this.world.getSurfaceY(tx, tz);
-        this.placeBuildingInternal('torre_defensiva', 'red', tx, ty, tz, era);
-      },
-    });
+    // Nuclear & TNT system
+    this.nukes = new NukeSystem(this.scene, this.world, (msg) => this.callbacks.onToast(msg));
 
-    this.applyEraAtmosphere(1);
+    this.updateAtmosphere();
+    if (!this.loadSavedGame()) {
+      this.placeOnGroundSpawn();
+    }
+
     window.addEventListener('resize', this.handleResize);
     this.startLoop();
   }
@@ -229,95 +192,84 @@ export class KrassmanEngine {
     const h = Math.max(1, this.container.clientHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     this.renderer.setSize(w, h);
   };
 
-  public hasSavedGame(): boolean {
-    try {
-      return !!localStorage.getItem(SAVE_KEY);
-    } catch {
-      return false;
-    }
+  private placeOnGroundSpawn() {
+    const sy = this.world.getSurfaceY(28, 32);
+    this.playerPos.set(28.5, sy, 32.5);
+    this.playerVel.set(0, 0, 0);
+    this.yaw = -Math.PI / 2;
+    this.pitch = -0.08;
+    this.flying = false;
+    this.isGrounded = true;
   }
 
-  public startNewGame(difficulty: Difficulty) {
+  public createFreshWorld() {
     this.clearDynamicEntities();
+    this.nukes.clearAll();
     this.world.resetTerrain();
-    this.difficulty = difficulty;
-    this.playerEra = 1;
-    this.freePractice = false;
-    this.resources = { wood: 100, stone: 70, metal: 30, energy: 10 };
-    this.blueBaseMaxHp = 1000;
-    this.blueBaseHp = 1000;
-    this.redBaseMaxHp = difficulty === 'dificil' ? 1400 : difficulty === 'facil' ? 800 : 1000;
-    this.redBaseHp = this.redBaseMaxHp;
-    this.warEnded = 'none';
-    this.sandboxAfterWin = false;
-    this.playerPos.set(BLUE_BASE_POS.x - 5, 7, BLUE_BASE_POS.z + 5);
-    this.yaw = -Math.PI / 2;
-    this.pitch = -0.15;
-
-    // Place starter command centers
-    this.placeBuildingInternal('centro_mando', 'blue', BLUE_BASE_POS.x, 6, BLUE_BASE_POS.z, 1);
-    this.placeBuildingInternal('recolector', 'blue', BLUE_BASE_POS.x - 5, 6, BLUE_BASE_POS.z - 5, 1);
-    this.placeBuildingInternal('centro_mando', 'red', RED_BASE_POS.x, 6, RED_BASE_POS.z, 1);
-
-    this.enemyAI.reset(difficulty, 1);
-    this.applyEraAtmosphere(1);
-    this.paused = false;
+    this.daysPlayed = 1;
+    this.timeOfDay = 0.22;
+    this.rainEnabled = false;
+    this.rainPoints.visible = false;
+    this.placeOnGroundSpawn();
+    this.updateAtmosphere();
     this.saveProgress();
+    this.callbacks.onToast('🌍 Nuevo mundo creativo listo');
     this.emitSnapshot();
-    this.callbacks.onEraEvolved(1);
   }
 
   public loadSavedGame(): boolean {
     try {
       const raw = localStorage.getItem(SAVE_KEY);
       if (!raw) return false;
-      const data = JSON.parse(raw) as SaveData;
+      const data = JSON.parse(raw) as SaveDataV2;
+      if (data.version !== 2) return false;
+
       this.clearDynamicEntities();
       this.world.resetTerrain();
+
+      if (Array.isArray(data.customBlocks)) {
+        this.customBlocks = data.customBlocks;
+        for (const cb of this.customBlocks) {
+          this.atlas.updateCustomBlockTile(cb);
+          BLOCK_CATALOG[cb.blockId].name = cb.name;
+        }
+      }
+
       if (Array.isArray(data.modifiedBlocks)) {
         this.world.applySavedModifications(data.modifiedBlocks);
       }
 
-      this.difficulty = data.difficulty || 'normal';
-      this.playerEra = data.playerEra || 1;
-      this.freePractice = !!data.freePractice;
-      this.resources = data.resources || { wood: 100, stone: 70, metal: 30, energy: 10 };
-      this.blueBaseHp = data.blueBaseHp ?? 1000;
-      this.redBaseHp = data.redBaseHp ?? 1000;
-      this.redBaseMaxHp = this.difficulty === 'dificil' ? 1400 : this.difficulty === 'facil' ? 800 : 1000;
-      this.warEnded = this.redBaseHp <= 0 ? 'victory' : this.blueBaseHp <= 0 ? 'defeat' : 'none';
-      this.sandboxAfterWin = this.warEnded === 'victory';
+      this.daysPlayed = data.daysPlayed || 1;
+      this.timeOfDay = typeof data.timeOfDay === 'number' ? data.timeOfDay : 0.22;
+      this.rainEnabled = !!data.rainEnabled;
+      this.rainPoints.visible = this.rainEnabled;
+      if (Array.isArray(data.hotbar) && data.hotbar.length === 9) {
+        this.hotbar = data.hotbar;
+      }
+      this.activeSlot = Math.max(0, Math.min(8, data.activeSlot || 0));
+      if (data.armor) this.armor = data.armor;
+      if (Array.isArray(data.completedChallenges)) this.completedChallenges = data.completedChallenges;
 
       if (data.playerPos) {
         this.playerPos.set(data.playerPos.x, data.playerPos.y, data.playerPos.z);
         this.yaw = data.playerPos.yaw;
         this.pitch = data.playerPos.pitch;
+        this.flying = !!data.playerPos.flying;
       }
 
       if (Array.isArray(data.furniture)) {
-        for (const f of data.furniture) {
-          this.restoreFurniture(f);
-        }
+        for (const f of data.furniture) this.restoreFurniture(f);
+      }
+      if (Array.isArray(data.npcs)) {
+        for (const n of data.npcs) this.spawnNpcInternal(n.type, new THREE.Vector3(n.x, n.y, n.z), n.id);
       }
 
-      if (Array.isArray(data.buildings) && data.buildings.length > 0) {
-        for (const b of data.buildings) {
-          this.restoreBuilding(b);
-        }
-      } else {
-        this.placeBuildingInternal('centro_mando', 'blue', BLUE_BASE_POS.x, 6, BLUE_BASE_POS.z, this.playerEra);
-        this.placeBuildingInternal('centro_mando', 'red', RED_BASE_POS.x, 6, RED_BASE_POS.z, data.enemyEra || 1);
-      }
-
-      this.enemyAI.reset(this.difficulty, data.enemyEra || 1);
-      this.applyEraAtmosphere(this.playerEra);
-      this.paused = false;
+      this.updateAtmosphere();
       this.emitSnapshot();
-      this.callbacks.onToast('💾 Partida cargada automáticamente', 'success');
       return true;
     } catch {
       return false;
@@ -326,30 +278,38 @@ export class KrassmanEngine {
 
   public saveProgress() {
     try {
-      const save: SaveData = {
-        version: 1,
+      const save: SaveDataV2 = {
+        version: 2,
         timestamp: Date.now(),
-        difficulty: this.difficulty,
-        playerEra: this.playerEra,
-        enemyEra: this.enemyAI.era,
-        freePractice: this.freePractice,
-        resources: { ...this.resources },
+        daysPlayed: this.daysPlayed,
+        timeOfDay: this.timeOfDay,
+        rainEnabled: this.rainEnabled,
         playerPos: {
           x: this.playerPos.x,
           y: this.playerPos.y,
           z: this.playerPos.z,
           yaw: this.yaw,
           pitch: this.pitch,
+          flying: this.flying,
         },
-        blueBaseHp: this.blueBaseHp,
-        redBaseHp: this.redBaseHp,
+        hotbar: this.hotbar,
+        activeSlot: this.activeSlot,
+        armor: this.armor,
+        customBlocks: this.customBlocks,
+        completedChallenges: this.completedChallenges,
         modifiedBlocks: this.world.exportModifications(),
         furniture: this.furnitureRecords,
-        buildings: this.buildings.map((b) => b.record),
+        npcs: this.npcs.map((n) => ({
+          id: n.id,
+          type: n.type,
+          x: n.position.x,
+          y: n.position.y,
+          z: n.position.z,
+        })),
       };
       localStorage.setItem(SAVE_KEY, JSON.stringify(save));
     } catch {
-      // Ignore quota errors on restricted WebViews
+      // Ignore storage quota issues
     }
   }
 
@@ -361,12 +321,6 @@ export class KrassmanEngine {
     this.furnitureMeshes.clear();
     this.furnitureRecords = [];
 
-    for (const b of this.buildings) {
-      this.scene.remove(b.mesh);
-      disposeObject3D(b.mesh);
-    }
-    this.buildings = [];
-
     for (const v of this.vehicles) {
       this.scene.remove(v.mesh);
       disposeObject3D(v.mesh);
@@ -374,94 +328,106 @@ export class KrassmanEngine {
     this.vehicles = [];
     this.activeVehicle = null;
 
-    for (const t of this.troops) {
-      this.scene.remove(t.mesh);
-      disposeObject3D(t.mesh);
+    for (const n of this.npcs) {
+      this.scene.remove(n.mesh);
+      disposeObject3D(n.mesh);
     }
-    this.troops = [];
-
-    for (const p of this.projectiles) {
-      this.scene.remove(p.mesh);
-      disposeObject3D(p.mesh);
-    }
-    this.projectiles = [];
+    this.npcs = [];
   }
 
-  public setFreePractice(enabled: boolean) {
-    this.freePractice = enabled;
-    if (enabled) {
-      this.resources = {
-        wood: Math.max(this.resources.wood, 9999),
-        stone: Math.max(this.resources.stone, 9999),
-        metal: Math.max(this.resources.metal, 9999),
-        energy: Math.max(this.resources.energy, 9999),
-      };
-      this.callbacks.onToast('🔓 Modo Práctica Libre activado: todo desbloqueado', 'success');
+  public selectHotbarSlot(index: number) {
+    this.activeSlot = Math.max(0, Math.min(8, index));
+    this.emitSnapshot();
+  }
+
+  public equipItemToActiveSlot(item: HotbarItem) {
+    this.hotbar[this.activeSlot] = { ...item };
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public setArmorPiece(slot: ArmorSlot, tier: ArmorTier) {
+    this.armor[slot] = tier;
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public saveCustomBlock(name: string, pixels: string[], slotIndex?: number): CustomBlockDef {
+    const slot =
+      slotIndex !== undefined
+        ? Math.max(0, Math.min(7, slotIndex))
+        : this.customBlocks.length < 8
+        ? this.customBlocks.length
+        : 7;
+    const blockId = (BlockId.Custom1 + slot) as BlockId;
+    const cleanName = name.trim() || `Mi Bloque ${slot + 1}`;
+    const def: CustomBlockDef = { slot, blockId, name: cleanName, pixels: pixels.slice(0, 256) };
+
+    const existingIdx = this.customBlocks.findIndex((b) => b.slot === slot);
+    if (existingIdx >= 0) this.customBlocks[existingIdx] = def;
+    else this.customBlocks.push(def);
+
+    BLOCK_CATALOG[blockId].name = cleanName;
+    this.atlas.updateCustomBlockTile(def);
+    this.equipItemToActiveSlot({
+      kind: 'block',
+      id: String(blockId),
+      name: cleanName,
+      icon: '🎨',
+      blockId,
+    });
+    this.saveProgress();
+    this.callbacks.onToast(`🎨 ¡Bloque "${cleanName}" guardado!`);
+    return def;
+  }
+
+  public toggleChallenge(id: string) {
+    const idx = this.completedChallenges.indexOf(id);
+    if (idx >= 0) {
+      this.completedChallenges.splice(idx, 1);
     } else {
-      this.callbacks.onToast('🔒 Modo Práctica Libre desactivado', 'info');
+      this.completedChallenges.push(id);
+      sfx.playStar();
     }
     this.saveProgress();
     this.emitSnapshot();
   }
 
-  public setDifficulty(diff: Difficulty) {
-    this.difficulty = diff;
-    this.enemyAI.difficulty = diff;
-    this.callbacks.onToast(`Dificultad IA: ${diff.toUpperCase()}`, 'info');
-    this.emitSnapshot();
-  }
-
-  public canAfford(cost: Partial<Resources>): boolean {
-    if (this.freePractice) return true;
-    return (
-      this.resources.wood >= (cost.wood || 0) &&
-      this.resources.stone >= (cost.stone || 0) &&
-      this.resources.metal >= (cost.metal || 0) &&
-      this.resources.energy >= (cost.energy || 0)
-    );
-  }
-
-  public spend(cost: Partial<Resources>): boolean {
-    if (this.freePractice) return true;
-    if (!this.canAfford(cost)) return false;
-    this.resources.wood -= cost.wood || 0;
-    this.resources.stone -= cost.stone || 0;
-    this.resources.metal -= cost.metal || 0;
-    this.resources.energy -= cost.energy || 0;
-    return true;
-  }
-
-  public tryEvolveEra(): boolean {
-    if (this.playerEra >= ERAS.length) {
-      this.callbacks.onToast('¡Ya alcanzaste la Era 10: Edad Genética!', 'success');
-      return false;
-    }
-    const nextEra = getEra(this.playerEra + 1);
-    if (!this.spend(nextEra.cost)) {
-      this.callbacks.onToast(
-        `Te faltan recursos para ${nextEra.name} (🪵${nextEra.cost.wood} 🪨${nextEra.cost.stone} ⚙️${nextEra.cost.metal} ⚡${nextEra.cost.energy})`,
-        'warn'
-      );
-      return false;
-    }
-    this.playerEra = nextEra.id;
-    this.applyEraAtmosphere(this.playerEra);
-    sfx.playEraUp();
+  public setRainEnabled(enabled: boolean) {
+    this.rainEnabled = enabled;
+    this.rainPoints.visible = enabled;
     this.saveProgress();
     this.emitSnapshot();
-    this.callbacks.onEraEvolved(this.playerEra);
-    return true;
   }
 
-  private applyEraAtmosphere(eraId: number) {
-    const era = getEra(eraId);
-    this.scene.background = new THREE.Color(era.skyColor);
-    this.scene.fog = new THREE.Fog(era.fogColor, 48, 155);
+  public setTimePreset(time: number, label: string) {
+    this.timeOfDay = time;
+    this.updateAtmosphere();
+    this.saveProgress();
+    this.callbacks.onToast(`☀️ Hora cambiada a ${label}`);
+    this.emitSnapshot();
+  }
+
+  public toggleFlight() {
+    this.flying = !this.flying;
+    this.playerVel.y = 0;
+    this.callbacks.onToast(this.flying ? '🪽 Modo Vuelo Creativo activado' : '👟 Modo Caminar activado');
+    this.emitSnapshot();
+  }
+
+  public handleUpButtonTap() {
+    const now = performance.now();
+    if (!this.activeVehicle && now - this.lastUpTapTime < 280) {
+      this.toggleFlight();
+      this.lastUpTapTime = 0;
+    } else {
+      this.lastUpTapTime = now;
+    }
   }
 
   public lookBy(dx: number, dy: number) {
-    this.yaw -= dx * 0.0055;
-    this.pitch = Math.max(-1.25, Math.min(1.25, this.pitch - dy * 0.0045));
+    this.yaw -= dx * 0.0052;
+    this.pitch = Math.max(-1.3, Math.min(1.3, this.pitch - dy * 0.0044));
   }
 
   private getLookDirection(): THREE.Vector3 {
@@ -472,183 +438,216 @@ export class KrassmanEngine {
   }
 
   /**
-   * Primary action: place selected block / furniture / building / vehicle / weapon
+   * Primary use/place action: interacts with doors/beds/lamps first, or places active hotbar item.
    */
-  public performPlaceAction() {
-    if (this.paused) return;
+  public performUseOrPlace() {
+    if (this.paused || this.activeVehicle) return;
     sfx.unlock();
-
-    if (this.activeVehicle) {
-      this.fireVehicleWeapon();
-      return;
-    }
 
     const eye = this.playerPos.clone().add(new THREE.Vector3(0, 1.55, 0));
     const dir = this.getLookDirection();
-    const hit = this.world.raycast(eye, dir, 10);
+    const hit = this.world.raycast(eye, dir, 8.5);
 
-    if (this.selectedCategory === 'armas') {
-      this.useSelectedWeapon(hit ? hit.blockPos : null);
+    // 1. Check nearby interactive furniture (bed or lamp) along look ray
+    const interactedFurniture = this.tryInteractFurniture(eye, dir);
+    if (interactedFurniture) return;
+
+    // 2. Check interactive door block
+    if (hit && (hit.blockId === BlockId.DoorClosed || hit.blockId === BlockId.DoorOpen)) {
+      const next = hit.blockId === BlockId.DoorClosed ? BlockId.DoorOpen : BlockId.DoorClosed;
+      this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, next);
+      sfx.playDoor();
       return;
     }
 
-    if (this.selectedCategory === 'vehiculos') {
-      this.spawnSelectedVehicle(hit ? hit.placePos : null);
-      return;
-    }
+    const item = this.hotbar[this.activeSlot];
+    if (!item) return;
 
-    if (!hit) {
-      this.callbacks.onToast('Apunta al suelo o a un bloque cercano', 'info');
-      return;
-    }
-
-    if (this.selectedCategory === 'bloques') {
-      const p = hit.placePos;
-      // Don't place inside player body
-      const distPlayer = Math.hypot(p.x + 0.5 - this.playerPos.x, p.z + 0.5 - this.playerPos.z);
-      if (distPlayer < 0.75 && p.y >= Math.floor(this.playerPos.y) && p.y <= Math.floor(this.playerPos.y + 1.6)) {
-        return;
+    if (item.kind === 'nuke') {
+      const meta = NUKE_CATALOG[item.id as NukeId];
+      if (!meta) return;
+      if (meta.id === 'nuke_missile') {
+        const start = this.playerPos.clone().add(new THREE.Vector3(0, 2.2, 0));
+        const target = hit
+          ? hit.blockPos.clone().addScalar(0.5)
+          : this.playerPos.clone().addScaledVector(dir, 28);
+        target.y = this.world.getSurfaceY(target.x, target.z);
+        this.nukes.launchMissile(start, target, meta);
+      } else {
+        const pos = hit
+          ? hit.placePos
+          : new THREE.Vector3(
+              Math.floor(this.playerPos.x + dir.x * 4),
+              Math.floor(this.playerPos.y),
+              Math.floor(this.playerPos.z + dir.z * 4)
+            );
+        this.nukes.armBombAt(pos, meta);
       }
-      this.world.setBlock(p.x, p.y, p.z, this.selectedBlock);
+      return;
+    }
+
+    if (item.kind === 'vehicle') {
+      this.spawnVehicle(item.id as VehicleId, hit ? hit.placePos : null);
+      return;
+    }
+
+    if (item.kind === 'npc') {
+      const pos = hit
+        ? new THREE.Vector3(hit.placePos.x + 0.5, hit.placePos.y, hit.placePos.z + 0.5)
+        : this.playerPos.clone().addScaledVector(new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)), 3);
+      pos.y = this.world.getSurfaceY(pos.x, pos.z);
+      this.spawnNpcInternal(item.id as NpcId, pos);
       sfx.playBuild();
+      this.callbacks.onToast(`${NPC_CATALOG[item.id as NpcId].icon} ${NPC_CATALOG[item.id as NpcId].name} creado`);
       return;
     }
 
-    if (this.selectedCategory === 'muebles') {
-      const meta = FURNITURE_CATALOG[this.selectedFurniture];
-      if (!this.spend(meta.cost)) {
-        this.callbacks.onToast(`Recursos insuficientes para ${meta.name}`, 'warn');
-        return;
-      }
+    if (!hit) return;
+
+    if (item.kind === 'furniture') {
+      const fId = item.id as FurnitureId;
       const rec: PlacedFurnitureRecord = {
-        id: `f_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        type: this.selectedFurniture,
+        id: `f_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        type: fId,
         x: hit.placePos.x + 0.5,
         y: hit.placePos.y,
         z: hit.placePos.z + 0.5,
         rotY: this.yaw,
+        lit: true,
       };
       this.restoreFurniture(rec);
       sfx.playBuild();
-      this.callbacks.onToast(`${meta.icon} ${meta.name} colocado`, 'success');
+      this.callbacks.onToast(`${FURNITURE_CATALOG[fId].icon} ${FURNITURE_CATALOG[fId].name} colocado`);
       return;
     }
 
-    if (this.selectedCategory === 'edificios') {
-      const meta = BUILDING_CATALOG[this.selectedBuilding];
-      if (!this.spend(meta.cost)) {
-        this.callbacks.onToast(`Recursos insuficientes para ${meta.name}`, 'warn');
+    if (item.kind === 'block' && item.blockId) {
+      const p = hit.placePos;
+      const distPlayer = Math.hypot(p.x + 0.5 - this.playerPos.x, p.z + 0.5 - this.playerPos.z);
+      if (
+        distPlayer < 0.72 &&
+        p.y >= Math.floor(this.playerPos.y) &&
+        p.y <= Math.floor(this.playerPos.y + 1.6)
+      ) {
         return;
       }
-      this.placeBuildingInternal(
-        this.selectedBuilding,
-        'blue',
-        hit.placePos.x + 0.5,
-        hit.placePos.y,
-        hit.placePos.z + 0.5,
-        this.playerEra
-      );
+      this.world.setBlock(p.x, p.y, p.z, item.blockId);
       sfx.playBuild();
-      this.callbacks.onToast(`${meta.icon} ${meta.name} construido`, 'success');
     }
   }
 
-  /**
-   * Break block at crosshair & harvest resources!
-   */
-  public performBreakAction() {
+  private tryInteractFurniture(eye: THREE.Vector3, dir: THREE.Vector3): boolean {
+    for (const rec of this.furnitureRecords) {
+      if (rec.type !== 'cama' && rec.type !== 'lampara') continue;
+      const pos = new THREE.Vector3(rec.x, rec.y + 0.6, rec.z);
+      const toObj = pos.clone().sub(eye);
+      const dist = toObj.length();
+      if (dist > 4.5) continue;
+      if (toObj.normalize().dot(dir) > 0.92) {
+        if (rec.type === 'cama') {
+          if (this.isNight()) {
+            this.timeOfDay = 0.14;
+            this.daysPlayed++;
+            this.updateAtmosphere();
+            sfx.playStar();
+            this.callbacks.onToast(`🛏️ ¡Dormiste bien! Amaneció el Día ${this.daysPlayed}`);
+          } else {
+            this.callbacks.onToast('🛏️ Solo puedes dormir cuando llegue la noche');
+          }
+          return true;
+        }
+        if (rec.type === 'lampara') {
+          rec.lit = !rec.lit;
+          const mesh = this.furnitureMeshes.get(rec.id);
+          if (mesh) setLampLit(mesh, rec.lit);
+          sfx.playButton();
+          this.callbacks.onToast(rec.lit ? '💡 Lámpara encendida' : '💡 Lámpara apagada');
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  public performBreak() {
     if (this.paused || this.activeVehicle) return;
     sfx.unlock();
     const eye = this.playerPos.clone().add(new THREE.Vector3(0, 1.55, 0));
     const dir = this.getLookDirection();
-    const hit = this.world.raycast(eye, dir, 9);
+
+    // Check if aiming at a furniture piece to remove it
+    for (let i = this.furnitureRecords.length - 1; i >= 0; i--) {
+      const rec = this.furnitureRecords[i];
+      const pos = new THREE.Vector3(rec.x, rec.y + 0.5, rec.z);
+      const toObj = pos.clone().sub(eye);
+      if (toObj.length() < 4.5 && toObj.normalize().dot(dir) > 0.93) {
+        const mesh = this.furnitureMeshes.get(rec.id);
+        if (mesh) {
+          this.scene.remove(mesh);
+          disposeObject3D(mesh);
+          this.furnitureMeshes.delete(rec.id);
+        }
+        this.furnitureRecords.splice(i, 1);
+        sfx.playBreak();
+        return;
+      }
+    }
+
+    const hit = this.world.raycast(eye, dir, 8.5);
     if (!hit) return;
 
-    if (hit.blockId === BlockId.BlueCore || hit.blockId === BlockId.RedCore) {
-      this.callbacks.onToast('Los núcleos de base solo se destruyen en combate', 'warn');
-      return;
-    }
-
-    // If player hits TNT or Nuke block, detonate it!
     if (hit.blockId === BlockId.TNT) {
-      this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, BlockId.Air);
-      this.nukes.detonateAt(hit.blockPos.clone().addScalar(0.5), WEAPON_CATALOG.tnt_pesada);
+      this.nukes.armBombAt(hit.blockPos, NUKE_CATALOG.tnt);
       return;
     }
-    if (hit.blockId === BlockId.NukeBlock) {
-      this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, BlockId.Air);
-      this.nukes.detonateAt(hit.blockPos.clone().addScalar(0.5), WEAPON_CATALOG.bomba_nuclear);
+    if (hit.blockId === BlockId.SmallNuke) {
+      this.nukes.armBombAt(hit.blockPos, NUKE_CATALOG.nuke_small);
+      return;
+    }
+    if (hit.blockId === BlockId.MegaNuke) {
+      this.nukes.armBombAt(hit.blockPos, NUKE_CATALOG.nuke_mega);
       return;
     }
 
     this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, BlockId.Air);
     sfx.playBreak();
-
-    // Grant resources based on broken block
-    if (hit.blockId === BlockId.Wood || hit.blockId === BlockId.Planks || hit.blockId === BlockId.Leaves) {
-      this.resources.wood += 8;
-    } else if (hit.blockId === BlockId.GoldOre || hit.blockId === BlockId.Steel || hit.blockId === BlockId.Bronze) {
-      this.resources.metal += 10;
-    } else if (hit.blockId === BlockId.NeonTitanium || hit.blockId === BlockId.BioGlow) {
-      this.resources.energy += 12;
-      this.resources.metal += 6;
-    } else {
-      this.resources.stone += 6;
-    }
   }
 
-  private useSelectedWeapon(targetBlock: THREE.Vector3 | null) {
-    const meta = WEAPON_CATALOG[this.selectedWeapon];
-    if (!this.spend(meta.cost)) {
-      this.callbacks.onToast(`Recursos insuficientes para ${meta.name}`, 'warn');
-      return;
-    }
-
-    if (this.selectedWeapon === 'misil_nuclear') {
-      const start = this.playerPos.clone().add(new THREE.Vector3(0, 2.5, 0));
-      const target = targetBlock
-        ? targetBlock.clone().addScalar(0.5)
-        : RED_BASE_POS.clone().add(new THREE.Vector3((Math.random() - 0.5) * 6, 1, (Math.random() - 0.5) * 6));
-      this.nukes.launchMissile(start, target, meta);
-      this.callbacks.onToast('🚀 ¡Misil Nuclear lanzado!', 'danger');
-    } else {
-      const pos = targetBlock
-        ? targetBlock.clone().addScalar(0.5)
-        : this.playerPos.clone().addScaledVector(this.getLookDirection(), 7);
-      this.nukes.detonateAt(pos, meta);
-      this.callbacks.onToast(`${meta.icon} ¡${meta.name} detonada!`, 'danger');
-    }
-  }
-
-  private spawnSelectedVehicle(placePos: THREE.Vector3 | null) {
-    const meta = VEHICLE_CATALOG[this.selectedVehicle];
-    if (!this.spend(meta.cost)) {
-      this.callbacks.onToast(`Recursos insuficientes para ${meta.name}`, 'warn');
-      return;
-    }
-
+  private spawnVehicle(vId: VehicleId, placePos: THREE.Vector3 | null) {
+    const meta = VEHICLE_CATALOG[vId];
     let spawnPos: THREE.Vector3;
+
     if (meta.domain === 'water') {
-      // Spawn in navigable river near player Z
-      const riverX = 48 + Math.sin(this.playerPos.z * 0.09) * 3.5;
-      spawnPos = new THREE.Vector3(riverX, WATER_LEVEL + 0.35, Math.max(8, Math.min(WORLD_Z - 8, this.playerPos.z)));
+      // Barco ONLY appears when player places it in water!
+      const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      const checkPos = this.playerPos.clone().addScaledVector(forward, 3.5);
+      const targetInWater =
+        this.world.isWater(checkPos.x, WATER_LEVEL, checkPos.z) ||
+        this.world.isWater(this.playerPos.x, WATER_LEVEL, this.playerPos.z);
+
+      if (!targetInWater) {
+        this.callbacks.onToast('⛵ Acércate al agua o al océano para colocar el barco');
+        return;
+      }
+      const bx = this.world.isWater(checkPos.x, WATER_LEVEL, checkPos.z) ? checkPos.x : this.playerPos.x;
+      const bz = this.world.isWater(checkPos.x, WATER_LEVEL, checkPos.z) ? checkPos.z : this.playerPos.z;
+      spawnPos = new THREE.Vector3(bx, WATER_LEVEL + 0.35, bz);
     } else if (placePos) {
-      spawnPos = new THREE.Vector3(placePos.x + 0.5, placePos.y + 0.2, placePos.z + 0.5);
+      spawnPos = new THREE.Vector3(placePos.x + 0.5, placePos.y + 0.1, placePos.z + 0.5);
     } else {
       const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
       const p = this.playerPos.clone().addScaledVector(forward, 4);
-      const sy = this.world.getSurfaceY(p.x, p.z);
-      spawnPos = new THREE.Vector3(p.x, sy + 0.2, p.z);
+      spawnPos = new THREE.Vector3(p.x, this.world.getSurfaceY(p.x, p.z) + 0.1, p.z);
     }
 
-    const mesh = createVehicleMesh(meta.id);
+    const mesh = createVehicleMesh(vId);
     mesh.position.copy(spawnPos);
     mesh.rotation.y = this.yaw;
     this.scene.add(mesh);
 
     const v: LiveVehicle = {
       id: `v_${Date.now()}`,
-      type: meta.id,
+      type: vId,
       meta,
       mesh,
       position: spawnPos,
@@ -658,20 +657,21 @@ export class KrassmanEngine {
       nitroEnergy: 100,
     };
     this.vehicles.push(v);
-    this.activeVehicle = v; // Board immediately for instant fun!
+    this.activeVehicle = v;
     sfx.playBuild();
-    this.callbacks.onToast(`${meta.icon} ¡Subiste a ${meta.name}!`, 'success');
+    this.callbacks.onToast(`${meta.icon} ¡Subiste a ${meta.name}!`);
     this.emitSnapshot();
   }
 
   public toggleVehicleMount() {
     if (this.activeVehicle) {
-      // Disembark safely
       const v = this.activeVehicle;
       this.activeVehicle = null;
-      this.playerPos.set(v.position.x + 2, this.world.getSurfaceY(v.position.x + 2, v.position.z) + 1.5, v.position.z);
+      const exitX = Math.max(2, Math.min(WORLD_X - 2, v.position.x + 2));
+      const exitZ = Math.max(2, Math.min(WORLD_Z - 2, v.position.z));
+      this.playerPos.set(exitX, this.world.getSurfaceY(exitX, exitZ) + 0.2, exitZ);
       this.playerVel.set(0, 0, 0);
-      this.callbacks.onToast('Bajaste del vehículo', 'info');
+      this.callbacks.onToast('Saliste del vehículo');
       this.emitSnapshot();
       return;
     }
@@ -679,7 +679,7 @@ export class KrassmanEngine {
     const near = this.findNearestVehicle(6.5);
     if (near) {
       this.activeVehicle = near;
-      this.callbacks.onToast(`${near.meta.icon} Manejando ${near.meta.name}`, 'success');
+      this.callbacks.onToast(`${near.meta.icon} Conduciendo ${near.meta.name}`);
       this.emitSnapshot();
     }
   }
@@ -697,92 +697,8 @@ export class KrassmanEngine {
     return best;
   }
 
-  public fireVehicleWeapon() {
-    const v = this.activeVehicle;
-    if (!v || !v.meta.hasCannon) return;
-
-    const forward = new THREE.Vector3(-Math.sin(v.yaw), 0, -Math.cos(v.yaw));
-    const start = v.position.clone().add(new THREE.Vector3(0, 1.3, 0));
-    const target = start.clone().addScaledVector(forward, 26);
-    target.y = this.world.getSurfaceY(target.x, target.z);
-
-    this.spawnProjectile(start, target, v.meta.era >= 9 ? 0x22d3ee : 0xf97316);
-    if (v.meta.era >= 9) sfx.playLaser();
-    else sfx.playCannon();
-
-    this.applyExplosionDamage(target, 4.5, 65 + v.meta.era * 12);
-  }
-
-  public recruitAlliedTroop(): boolean {
-    const era = getEra(this.playerEra);
-    if (!this.spend(era.troop.cost)) {
-      this.callbacks.onToast(`Te faltan recursos para reclutar ${era.troop.name}`, 'warn');
-      return false;
-    }
-    const spawnX = BLUE_BASE_POS.x + 4 + (Math.random() - 0.5) * 3;
-    const spawnZ = BLUE_BASE_POS.z + (Math.random() - 0.5) * 8;
-    const spawnY = this.world.getSurfaceY(spawnX, spawnZ);
-    this.spawnTroop('blue', era.troop, new THREE.Vector3(spawnX, spawnY, spawnZ));
-    sfx.playButton();
-    return true;
-  }
-
-  private spawnEnemyWave(eraId: number, count: number) {
-    if (this.sandboxAfterWin) return;
-    const era = getEra(eraId);
-    const enemyCfg: TroopConfig = {
-      ...era.troop,
-      color: 0xdc2626,
-      accentColor: 0xfca5a5,
-    };
-    for (let i = 0; i < count; i++) {
-      const sx = RED_BASE_POS.x - 4 - Math.random() * 4;
-      const sz = RED_BASE_POS.z + (Math.random() - 0.5) * 14;
-      const sy = this.world.getSurfaceY(sx, sz);
-      this.spawnTroop('red', enemyCfg, new THREE.Vector3(sx, sy, sz));
-    }
-    this.callbacks.onToast(`⚔️ ¡Oleada enemiga (${count} ${era.troop.name}) en camino!`, 'warn');
-  }
-
-  private spawnTroop(team: 'blue' | 'red', cfg: TroopConfig, pos: THREE.Vector3) {
-    // Cap max troops for mobile performance
-    if (this.troops.length >= 44) return;
-
-    const g = new THREE.Group();
-    const s = cfg.scale;
-    const body = new THREE.Mesh(
-      new THREE.BoxGeometry(0.65 * s, 0.9 * s, 0.45 * s),
-      new THREE.MeshLambertMaterial({ color: cfg.color })
-    );
-    body.position.y = 0.85 * s;
-    const head = new THREE.Mesh(
-      new THREE.BoxGeometry(0.48 * s, 0.48 * s, 0.48 * s),
-      new THREE.MeshLambertMaterial({ color: cfg.era >= 9 ? cfg.accentColor : 0xfde68a })
-    );
-    head.position.y = 1.55 * s;
-    const weapon = new THREE.Mesh(
-      new THREE.BoxGeometry(0.16 * s, 0.16 * s, 0.95 * s),
-      new THREE.MeshLambertMaterial({ color: cfg.accentColor })
-    );
-    weapon.position.set(0.42 * s, 0.95 * s, -0.35 * s);
-    g.add(body, head, weapon);
-    g.position.copy(pos);
-    this.scene.add(g);
-
-    this.troops.push({
-      id: `t_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-      team,
-      cfg,
-      mesh: g,
-      position: pos.clone(),
-      hp: cfg.hp,
-      maxHp: cfg.hp,
-      attackCooldown: 0,
-    });
-  }
-
   private restoreFurniture(rec: PlacedFurnitureRecord) {
-    const mesh = createFurnitureMesh(rec.type);
+    const mesh = createFurnitureMesh(rec.type, rec.lit ?? true);
     mesh.position.set(rec.x, rec.y, rec.z);
     mesh.rotation.y = rec.rotY;
     this.scene.add(mesh);
@@ -790,141 +706,54 @@ export class KrassmanEngine {
     this.furnitureRecords.push(rec);
   }
 
-  private placeBuildingInternal(
-    type: BuildingId,
-    team: 'blue' | 'red',
-    x: number,
-    y: number,
-    z: number,
-    era: number
-  ) {
-    const meta = BUILDING_CATALOG[type];
-    const rec: PlacedBuildingRecord = {
-      id: `b_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+  private spawnNpcInternal(type: NpcId, pos: THREE.Vector3, id?: string) {
+    if (this.npcs.length >= 32) return;
+    const mesh = createNpcMesh(type);
+    mesh.position.copy(pos);
+    this.scene.add(mesh);
+    this.npcs.push({
+      id: id || `npc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       type,
-      team,
-      x,
-      y,
-      z,
-      hp: meta.maxHp,
-      maxHp: meta.maxHp,
-      era,
-    };
-    this.restoreBuilding(rec);
-  }
-
-  private restoreBuilding(rec: PlacedBuildingRecord) {
-    const mesh = createBuildingMesh(rec.type, rec.team, rec.era);
-    mesh.position.set(rec.x, rec.y, rec.z);
-    this.scene.add(mesh);
-    this.buildings.push({ record: rec, mesh, cooldown: 5 });
-  }
-
-  private upgradeRedBaseVisual(era: number) {
-    const block =
-      era >= 10
-        ? BlockId.BioGlow
-        : era >= 9
-        ? BlockId.NeonTitanium
-        : era >= 7
-        ? BlockId.Bunker
-        : era >= 5
-        ? BlockId.Steel
-        : BlockId.Brick;
-    const bx = Math.floor(RED_BASE_POS.x);
-    const bz = Math.floor(RED_BASE_POS.z);
-    for (const sx of [-3, 3]) {
-      for (const sz of [-3, 3]) {
-        this.world.setBlock(bx + sx, 6, bz + sz, block, false, false);
-        this.world.setBlock(bx + sx, 7, bz + sz, block, false, false);
-        this.world.setBlock(bx + sx, 8, bz + sz, block, false, false);
-      }
-    }
-    this.world.flushDirtyChunks();
-  }
-
-  private spawnProjectile(start: THREE.Vector3, target: THREE.Vector3, color: number) {
-    const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, 0.24, 0.65),
-      new THREE.MeshBasicMaterial({ color })
-    );
-    mesh.position.copy(start);
-    mesh.lookAt(target);
-    this.scene.add(mesh);
-    this.projectiles.push({
+      meta: NPC_CATALOG[type],
       mesh,
-      start: start.clone(),
-      target: target.clone(),
-      progress: 0,
-      speed: 28,
+      position: pos.clone(),
+      targetPos: pos.clone(),
+      waitTimer: 1 + Math.random() * 2,
+      hp: 100,
+      attackCooldown: 0,
     });
   }
 
-  private applyExplosionDamage(center: THREE.Vector3, radius: number, damage: number) {
-    // Damage enemy troops
-    for (let i = this.troops.length - 1; i >= 0; i--) {
-      const t = this.troops[i];
-      const d = t.position.distanceTo(center);
-      if (d <= radius && t.team === 'red') {
-        t.hp -= damage * (1 - d / (radius * 1.25));
-        if (t.hp <= 0) {
-          this.scene.remove(t.mesh);
-          disposeObject3D(t.mesh);
-          this.troops.splice(i, 1);
-        }
-      }
-    }
-
-    // Damage Red Base if within radius
-    const dRed = center.distanceTo(RED_BASE_POS);
-    if (dRed <= radius + 4 && this.warEnded === 'none') {
-      const dmg = Math.round(damage * Math.max(0.35, 1 - dRed / (radius + 6)));
-      this.damageRedBase(dmg);
-    }
-
-    // Damage Red buildings
-    for (let i = this.buildings.length - 1; i >= 0; i--) {
-      const b = this.buildings[i];
-      if (b.record.team !== 'red') continue;
-      const bPos = new THREE.Vector3(b.record.x, b.record.y, b.record.z);
-      if (bPos.distanceTo(center) <= radius + 2) {
-        b.record.hp -= damage;
-        if (b.record.hp <= 0 && b.record.type !== 'centro_mando') {
-          this.scene.remove(b.mesh);
-          disposeObject3D(b.mesh);
-          this.buildings.splice(i, 1);
-        }
-      }
-    }
+  public isNight(): boolean {
+    return this.timeOfDay > 0.56 && this.timeOfDay < 0.94;
   }
 
-  private damageRedBase(amount: number) {
-    if (this.warEnded !== 'none') return;
-    this.redBaseHp = Math.max(0, this.redBaseHp - amount);
-    if (this.redBaseHp <= 0) {
-      this.warEnded = 'victory';
-      sfx.playVictory();
-      this.saveProgress();
-      this.callbacks.onWarResult('victory');
-      this.emitSnapshot();
-    }
-  }
+  private updateAtmosphere() {
+    // 0.0=dawn, 0.25=noon, 0.5=sunset, 0.75=midnight
+    const sunAngle = this.timeOfDay * Math.PI * 2;
+    const dayFactor = Math.max(0, Math.min(1, Math.sin(sunAngle) * 0.85 + 0.5));
 
-  private damageBlueBase(amount: number) {
-    if (this.warEnded !== 'none') return;
-    this.blueBaseHp = Math.max(0, this.blueBaseHp - amount);
-    if (this.blueBaseHp <= 0) {
-      this.warEnded = 'defeat';
-      sfx.playAlert();
-      this.callbacks.onWarResult('defeat');
-      this.emitSnapshot();
-    }
-  }
+    const daySky = new THREE.Color(this.rainEnabled ? 0x64748b : 0x7dd3fc);
+    const nightSky = new THREE.Color(0x0f172a);
+    const sunsetSky = new THREE.Color(0xf97316);
 
-  public continueBuildingAfterVictory() {
-    this.sandboxAfterWin = true;
-    this.paused = false;
-    this.emitSnapshot();
+    const sky = nightSky.clone().lerp(daySky, dayFactor);
+    if (Math.abs(this.timeOfDay - 0.5) < 0.07 || Math.abs(this.timeOfDay - 0.02) < 0.05) {
+      sky.lerp(sunsetSky, 0.35);
+    }
+
+    this.scene.background = sky;
+    if (!this.scene.fog) {
+      this.scene.fog = new THREE.Fog(sky.getHex(), 42, 138);
+    } else {
+      (this.scene.fog as THREE.Fog).color.copy(sky);
+    }
+
+    // Subtle day/night brightness tint on terrain while keeping emissive lanterns bright!
+    const lightLevel = 0.42 + dayFactor * 0.58;
+    this.atlas.opaqueMaterial.color.setRGB(lightLevel, lightLevel, Math.min(1, lightLevel + 0.04));
+    this.atlas.transparentMaterial.color.setRGB(lightLevel, lightLevel, Math.min(1, lightLevel + 0.05));
+    this.atlas.emissiveMaterial.color.setRGB(1, 1, 1);
   }
 
   private startLoop() {
@@ -934,12 +763,18 @@ export class KrassmanEngine {
       const dt = Math.min(Math.max(rawDt, 0), 0.05);
 
       if (!this.paused) {
+        // Slow natural day/night cycle (~4 minutes per full day)
+        const prevTime = this.timeOfDay;
+        this.timeOfDay = (this.timeOfDay + dt / 240) % 1;
+        if (this.timeOfDay < prevTime) {
+          this.daysPlayed++;
+        }
+        this.updateAtmosphere();
+
         this.updatePlayerOrVehicle(dt);
-        this.updateResourcesAndBuildings(dt);
-        this.updateTroops(dt);
-        this.updateProjectiles(dt);
+        this.updateNpcs(dt);
         this.nukes.update(dt);
-        this.enemyAI.update(dt, this.redBaseHp > 0 && !this.sandboxAfterWin);
+        if (this.rainEnabled) this.updateRain(dt);
 
         this.saveTimer += dt;
         if (this.saveTimer >= 12) {
@@ -952,12 +787,27 @@ export class KrassmanEngine {
       this.renderer.render(this.scene, this.camera);
 
       this.hudTimer += dt;
-      if (this.hudTimer >= 0.14) {
+      if (this.hudTimer >= 0.12) {
         this.hudTimer = 0;
         this.emitSnapshot();
       }
     };
     tick();
+  }
+
+  private updateRain(dt: number) {
+    const posAttr = this.rainPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const arr = posAttr.array as Float32Array;
+    for (let i = 0; i < arr.length; i += 3) {
+      arr[i + 1] -= 22 * dt;
+      if (arr[i + 1] < -2) {
+        arr[i] = (Math.random() - 0.5) * 34;
+        arr[i + 1] = 16 + Math.random() * 4;
+        arr[i + 2] = (Math.random() - 0.5) * 34;
+      }
+    }
+    posAttr.needsUpdate = true;
+    this.rainPoints.position.set(this.playerPos.x, this.playerPos.y, this.playerPos.z);
   }
 
   private updatePlayerOrVehicle(dt: number) {
@@ -966,7 +816,8 @@ export class KrassmanEngine {
       return;
     }
 
-    const speed = 7.4;
+    const baseSpeed = this.input.sprint ? 11.4 : 6.8;
+    const speed = this.flying ? baseSpeed * 1.35 : this.inWater ? 5.2 : baseSpeed;
     const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     const move = new THREE.Vector3()
@@ -976,48 +827,107 @@ export class KrassmanEngine {
 
     const prevX = this.playerPos.x;
     const prevZ = this.playerPos.z;
-    const inWater = this.world.isWater(this.playerPos.x, this.playerPos.y + 0.4, this.playerPos.z);
 
-    // Horizontal movement with body-only voxel collision
-    const nextX = Math.max(1.5, Math.min(WORLD_X - 1.5, this.playerPos.x + move.x * speed * dt));
-    if (!this.collidesBodyAt(nextX, this.playerPos.y, this.playerPos.z)) {
-      this.playerPos.x = nextX;
+    this.inWater =
+      this.world.isWater(this.playerPos.x, this.playerPos.y + 0.25, this.playerPos.z) ||
+      this.world.isWater(this.playerPos.x, this.playerPos.y + 1.05, this.playerPos.z);
+
+    if (this.inWater && !this.wasInWater) {
+      sfx.playSplash();
     }
-    const nextZ = Math.max(1.5, Math.min(WORLD_Z - 1.5, this.playerPos.z + move.z * speed * dt));
-    if (!this.collidesBodyAt(this.playerPos.x, this.playerPos.y, nextZ)) {
-      this.playerPos.z = nextZ;
-    }
+    this.wasInWater = this.inWater;
+
+    // Horizontal movement with AUTO-STEP (1-block climb on land AND out of pools/shores!)
+    const tryMoveAxis = (axis: 'x' | 'z', delta: number) => {
+      if (Math.abs(delta) < 1e-6) return;
+      const nx =
+        axis === 'x'
+          ? Math.max(1.5, Math.min(WORLD_X - 1.5, this.playerPos.x + delta))
+          : this.playerPos.x;
+      const nz =
+        axis === 'z'
+          ? Math.max(1.5, Math.min(WORLD_Z - 1.5, this.playerPos.z + delta))
+          : this.playerPos.z;
+
+      if (!this.collidesBodyAt(nx, this.playerPos.y, nz)) {
+        this.playerPos.x = nx;
+        this.playerPos.z = nz;
+        return;
+      }
+
+      // Auto-step up 1-block ledge (walking on land OR swimming out of a pool/shore!)
+      const stepY = Math.floor(this.playerPos.y) + 1.01;
+      const canClimb = this.isGrounded || this.inWater || this.flying;
+      if (
+        canClimb &&
+        stepY - this.playerPos.y <= 1.2 &&
+        !this.collidesBodyAt(nx, stepY, nz) &&
+        !this.collidesHeadAt(nx, stepY + 1.65, nz)
+      ) {
+        this.playerPos.x = nx;
+        this.playerPos.z = nz;
+        this.playerPos.y = stepY;
+        this.playerVel.y = 0;
+        this.isGrounded = !this.flying;
+      }
+    };
+
+    tryMoveAxis('x', move.x * speed * dt);
+    tryMoveAxis('z', move.z * speed * dt);
 
     const horizSpeed = dt > 0 ? Math.hypot(this.playerPos.x - prevX, this.playerPos.z - prevZ) / dt : 0;
 
-    // Grounded check with small epsilon (0.04) to prevent micro-bouncing when idle
+    // Vertical physics: Creative Flight / Swimming / Rock-steady Grounded
     const GROUND_EPS = 0.04;
     const floorTop = this.getFloorTopAt(this.playerPos.x, this.playerPos.y, this.playerPos.z, GROUND_EPS);
 
-    if (inWater) {
+    if (this.flying) {
       this.isGrounded = false;
-      this.playerVel.y = this.input.jump ? 4.8 : -1.2;
+      const vy = (this.input.up ? 9.5 : 0) - (this.input.down ? 9.5 : 0);
+      const nextY = Math.max(1.5, Math.min(26.5, this.playerPos.y + vy * dt));
+      if (vy < 0 && this.hasFloorContact(this.playerPos.x, nextY, this.playerPos.z)) {
+        this.playerPos.y = Math.floor(nextY) + 1;
+        this.flying = false;
+        this.isGrounded = true;
+      } else {
+        this.playerPos.y = nextY;
+      }
+      this.playerVel.y = 0;
+    } else if (this.inWater) {
+      // Smooth swimming + buoyancy + effortless exit when holding Up/Jump
+      this.isGrounded = false;
+      if (this.input.up) {
+        this.playerVel.y = 5.4;
+      } else if (this.input.down) {
+        this.playerVel.y = -4.2;
+      } else {
+        // Gentle float near water surface
+        const surfaceTarget = WATER_LEVEL - 0.15;
+        this.playerVel.y = this.playerPos.y < surfaceTarget ? 1.8 : -1.2;
+      }
       const nextY = this.playerPos.y + this.playerVel.y * dt;
       if (this.playerVel.y < 0 && this.hasFloorContact(this.playerPos.x, nextY, this.playerPos.z)) {
         this.playerPos.y = Math.floor(nextY) + 1;
         this.playerVel.y = 0;
-        this.isGrounded = true;
       } else {
         this.playerPos.y = Math.max(1.5, nextY);
       }
-    } else if (floorTop !== null && this.playerVel.y <= 0 && Math.abs(this.playerPos.y - floorTop) <= GROUND_EPS + 0.02) {
-      // Firmly grounded: zero vertical velocity, exact floor snap, zero bounce
+    } else if (
+      floorTop !== null &&
+      this.playerVel.y <= 0 &&
+      Math.abs(this.playerPos.y - floorTop) <= GROUND_EPS + 0.02
+    ) {
+      // Firmly grounded: zero vertical velocity, exact floor snap, ZERO bounce
       this.playerPos.y = floorTop;
       this.playerVel.y = 0;
       this.isGrounded = true;
-      if (this.input.jump) {
-        this.playerVel.y = 7.9;
+      if (this.input.up) {
+        this.playerVel.y = 8.0;
         this.isGrounded = false;
       }
     } else {
-      // Airborne
       this.isGrounded = false;
-      this.playerVel.y -= 20 * dt;
+      this.playerVel.y = Math.max(-24, this.playerVel.y - 20 * dt);
       const nextY = this.playerPos.y + this.playerVel.y * dt;
       if (this.playerVel.y < 0 && this.hasFloorContact(this.playerPos.x, nextY, this.playerPos.z)) {
         this.playerPos.y = Math.floor(nextY) + 1;
@@ -1030,10 +940,10 @@ export class KrassmanEngine {
       }
     }
 
-    // Smooth walk head-bobbing ONLY when moving horizontally (> 0.05) on ground
-    if (this.isGrounded && horizSpeed > 0.05) {
-      this.bobPhase += dt * 9.5;
-      const targetBob = Math.sin(this.bobPhase) * 0.045;
+    // Smooth walk head-bobbing ONLY when moving on ground (> 0.05)
+    if (this.isGrounded && !this.flying && horizSpeed > 0.05) {
+      this.bobPhase += dt * (this.input.sprint ? 12.5 : 9.2);
+      const targetBob = Math.sin(this.bobPhase) * 0.04;
       this.bobOffset += (targetBob - this.bobOffset) * Math.min(1, dt * 14);
     } else {
       this.bobOffset += (0 - this.bobOffset) * Math.min(1, dt * 14);
@@ -1043,13 +953,10 @@ export class KrassmanEngine {
 
   private getFloorTopAt(x: number, y: number, z: number, eps: number): number | null {
     const r = 0.28;
-    const probeY = y - eps;
-    const blockY = Math.floor(probeY);
+    const blockY = Math.floor(y - eps);
     for (const dx of [-r, r]) {
       for (const dz of [-r, r]) {
-        if (this.world.isSolid(x + dx, blockY, z + dz)) {
-          return blockY + 1;
-        }
+        if (this.world.isSolid(x + dx, blockY, z + dz)) return blockY + 1;
       }
     }
     return null;
@@ -1088,50 +995,50 @@ export class KrassmanEngine {
   }
 
   private updateVehicleControl(v: LiveVehicle, dt: number) {
-    // Steering with left/right joystick
-    v.yaw -= this.input.moveX * 2.1 * dt;
+    v.yaw -= this.input.moveX * 2.15 * dt;
     this.yaw = v.yaw;
 
     const throttle = -this.input.moveZ;
-    const nitroOn = this.input.nitro && v.meta.hasNitro && v.nitroEnergy > 2 && Math.abs(throttle) > 0.1;
-    if (nitroOn && !v.nitroActive) {
-      sfx.playNitro();
-    }
+    const nitroOn =
+      (this.input.nitro || this.input.sprint) &&
+      v.meta.hasNitro &&
+      v.nitroEnergy > 2 &&
+      Math.abs(throttle) > 0.1;
+
+    if (nitroOn && !v.nitroActive) sfx.playNitro();
     v.nitroActive = nitroOn;
-    if (nitroOn) v.nitroEnergy = Math.max(0, v.nitroEnergy - 32 * dt);
-    else v.nitroEnergy = Math.min(100, v.nitroEnergy + 14 * dt);
+    if (nitroOn) v.nitroEnergy = Math.max(0, v.nitroEnergy - 30 * dt);
+    else v.nitroEnergy = Math.min(100, v.nitroEnergy + 15 * dt);
 
     const maxSpd = v.meta.speed * (nitroOn ? v.meta.nitroMultiplier : 1);
-    const targetSpeed = throttle * maxSpd;
-    v.speed += (targetSpeed - v.speed) * Math.min(1, dt * 4.5);
+    v.speed += (throttle * maxSpd - v.speed) * Math.min(1, dt * 4.5);
 
     const forward = new THREE.Vector3(-Math.sin(v.yaw), 0, -Math.cos(v.yaw));
     const nx = Math.max(2, Math.min(WORLD_X - 2, v.position.x + forward.x * v.speed * dt));
     const nz = Math.max(2, Math.min(WORLD_Z - 2, v.position.z + forward.z * v.speed * dt));
 
     if (v.meta.domain === 'water') {
-      // Boats glide smoothly on water
       if (this.world.isWater(nx, WATER_LEVEL, nz)) {
         v.position.x = nx;
         v.position.z = nz;
       }
-      v.position.y = WATER_LEVEL + 0.35 + Math.sin(performance.now() * 0.004) * 0.08;
+      v.position.y = WATER_LEVEL + 0.35 + Math.sin(performance.now() * 0.004) * 0.06;
     } else if (v.meta.domain === 'land') {
       const sy = this.world.getSurfaceY(nx, nz);
       const isWaterTile = this.world.isWater(nx, sy - 1, nz);
-      if (!isWaterTile && Math.abs(sy - v.position.y) <= 2.2) {
+      if (!isWaterTile && Math.abs(sy - v.position.y) <= 2.1) {
         v.position.x = nx;
         v.position.z = nz;
         v.position.y += (sy - v.position.y) * Math.min(1, dt * 10);
       } else {
-        v.speed *= 0.5;
+        v.speed *= 0.45;
       }
     } else {
-      // Airplanes & Drones: full 3D flight with altitude up/down controls!
+      // Pilotable Airplane: takeoff, climb, descend, turn over the ocean!
       v.position.x = nx;
       v.position.z = nz;
-      const climb = (this.input.flyUp ? 1 : 0) - (this.input.flyDown ? 1 : 0);
-      const minY = this.world.getSurfaceY(nx, nz) + 0.6;
+      const climb = (this.input.up ? 1 : 0) - (this.input.down ? 1 : 0);
+      const minY = this.world.getSurfaceY(nx, nz) + 0.5;
       v.position.y = Math.max(minY, Math.min(26, v.position.y + climb * 9.5 * dt));
     }
 
@@ -1139,21 +1046,90 @@ export class KrassmanEngine {
     v.mesh.rotation.y = v.yaw;
     this.playerPos.copy(v.position);
 
-    // Subtle procedural engine pulse
-    if (Math.abs(v.speed) > 1.5) {
+    if (Math.abs(v.speed) > 1.8) {
       this.engineSoundTimer += dt;
-      if (this.engineSoundTimer >= 0.19) {
+      if (this.engineSoundTimer >= 0.2) {
         this.engineSoundTimer = 0;
         sfx.playEnginePulse(Math.min(1, Math.abs(v.speed) / v.meta.speed), v.meta.domain === 'air');
       }
     }
   }
 
+  private updateNpcs(dt: number) {
+    for (let i = this.npcs.length - 1; i >= 0; i--) {
+      const n = this.npcs[i];
+      if (n.hp <= 0) {
+        this.scene.remove(n.mesh);
+        disposeObject3D(n.mesh);
+        this.npcs.splice(i, 1);
+        continue;
+      }
+      n.attackCooldown = Math.max(0, n.attackCooldown - dt);
+
+      // Warriors ONLY fight opposing warriors if the player spawned both!
+      if (n.meta.role !== 'aldeano') {
+        const enemyRole = n.meta.role === 'guerrero_aliado' ? 'guerrero_enemigo' : 'guerrero_aliado';
+        let nearest: LiveNpc | null = null;
+        let bestD = 18;
+        for (const other of this.npcs) {
+          if (other.meta.role !== enemyRole || other.hp <= 0) continue;
+          const d = other.position.distanceTo(n.position);
+          if (d < bestD) {
+            bestD = d;
+            nearest = other;
+          }
+        }
+        if (nearest) {
+          if (bestD <= 2.2) {
+            n.mesh.lookAt(nearest.position.x, n.position.y, nearest.position.z);
+            if (n.attackCooldown <= 0) {
+              n.attackCooldown = 0.85;
+              nearest.hp -= 22;
+            }
+          } else {
+            this.walkNpcToward(n, nearest.position, 3.6, dt);
+          }
+          continue;
+        }
+      }
+
+      // Peaceful villagers (and idle warriors) stroll gently and explore buildings!
+      n.waitTimer -= dt;
+      const distGoal = Math.hypot(n.targetPos.x - n.position.x, n.targetPos.z - n.position.z);
+      if (distGoal < 0.7 || n.waitTimer <= 0) {
+        n.waitTimer = 3.5 + Math.random() * 4;
+        const rx = Math.max(4, Math.min(46, n.position.x + (Math.random() - 0.5) * 12));
+        const rz = Math.max(4, Math.min(WORLD_Z - 4, n.position.z + (Math.random() - 0.5) * 12));
+        n.targetPos.set(rx, this.world.getSurfaceY(rx, rz), rz);
+      } else {
+        this.walkNpcToward(n, n.targetPos, 1.85, dt);
+      }
+    }
+  }
+
+  private walkNpcToward(n: LiveNpc, goal: THREE.Vector3, speed: number, dt: number) {
+    const dx = goal.x - n.position.x;
+    const dz = goal.z - n.position.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.1) return;
+    const nx = Math.max(2, Math.min(WORLD_X - 2, n.position.x + (dx / len) * speed * dt));
+    const nz = Math.max(2, Math.min(WORLD_Z - 2, n.position.z + (dz / len) * speed * dt));
+    const sy = this.world.getSurfaceY(nx, nz);
+    // Villagers avoid walking into deep ocean
+    if (this.world.isWater(nx, sy - 1, nz)) {
+      n.waitTimer = 0;
+      return;
+    }
+    n.position.set(nx, sy, nz);
+    n.mesh.position.copy(n.position);
+    n.mesh.lookAt(goal.x, n.position.y, goal.z);
+  }
+
   private updateCameraAndHighlight() {
     if (this.activeVehicle) {
       const v = this.activeVehicle;
-      const dist = v.meta.domain === 'air' ? 9.5 : 7.5;
-      const height = v.meta.domain === 'air' ? 4.2 : 3.8;
+      const dist = v.meta.domain === 'air' ? 9.5 : 7.2;
+      const height = v.meta.domain === 'air' ? 4.0 : 3.5;
       const behind = new THREE.Vector3(Math.sin(v.yaw) * dist, height, Math.cos(v.yaw) * dist);
       this.camera.position.copy(v.position).add(behind);
       this.camera.lookAt(v.position.x, v.position.y + 1.2, v.position.z);
@@ -1161,12 +1137,17 @@ export class KrassmanEngine {
       return;
     }
 
-    this.camera.position.set(this.playerPos.x, this.playerPos.y + 1.55 + this.bobOffset, this.playerPos.z);
+    const crouchOffset = this.input.down && !this.flying && !this.inWater ? -0.32 : 0;
+    this.camera.position.set(
+      this.playerPos.x,
+      this.playerPos.y + 1.55 + crouchOffset + this.bobOffset,
+      this.playerPos.z
+    );
     this.camera.rotation.order = 'YXZ';
     this.camera.rotation.y = this.yaw;
     this.camera.rotation.x = this.pitch;
 
-    const hit = this.world.raycast(this.camera.position, this.getLookDirection(), 9);
+    const hit = this.world.raycast(this.camera.position, this.getLookDirection(), 8.5);
     if (hit) {
       this.highlightBox.visible = true;
       this.highlightBox.position.set(hit.blockPos.x + 0.5, hit.blockPos.y + 0.5, hit.blockPos.z + 0.5);
@@ -1175,205 +1156,27 @@ export class KrassmanEngine {
     }
   }
 
-  private updateResourcesAndBuildings(dt: number) {
-    this.resourceTimer += dt;
-    if (this.resourceTimer >= 2.0) {
-      this.resourceTimer = 0;
-      // Passive base trickle
-      this.resources.wood += 4 + this.playerEra;
-      this.resources.stone += 3 + this.playerEra;
-      this.resources.metal += 1 + Math.floor(this.playerEra * 1.4);
-      if (this.playerEra >= 3) this.resources.energy += Math.floor(this.playerEra * 1.2);
-    }
-
-    for (const b of this.buildings) {
-      b.cooldown -= dt;
-      if (b.cooldown > 0) continue;
-
-      if (b.record.team === 'blue') {
-        if (b.record.type === 'recolector') {
-          b.cooldown = 3.0;
-          this.resources.wood += 6 + this.playerEra;
-          this.resources.stone += 5 + this.playerEra;
-          this.resources.metal += 4 + this.playerEra;
-          if (this.playerEra >= 4) this.resources.energy += 4 + this.playerEra;
-        } else if (b.record.type === 'cuartel') {
-          b.cooldown = 14.0;
-          const era = getEra(this.playerEra);
-          this.spawnTroop('blue', era.troop, new THREE.Vector3(b.record.x + 2, b.record.y, b.record.z));
-        } else if (b.record.type === 'laboratorio_genetico') {
-          b.cooldown = 2.5;
-          this.resources.energy += 18;
-          if (this.blueBaseHp < this.blueBaseMaxHp && this.warEnded === 'none') {
-            this.blueBaseHp = Math.min(this.blueBaseMaxHp, this.blueBaseHp + 20);
-          }
-        }
-      }
-
-      if (b.record.type === 'torre_defensiva') {
-        b.cooldown = 1.1;
-        const bPos = new THREE.Vector3(b.record.x, b.record.y + 4.5, b.record.z);
-        const target = this.findNearestEnemyTroop(bPos, b.record.team, 17);
-        if (target) {
-          const isLaser = (b.record.team === 'blue' ? this.playerEra : this.enemyAI.era) >= 9;
-          this.spawnProjectile(bPos, target.position.clone().add(new THREE.Vector3(0, 1, 0)), isLaser ? 0x22d3ee : 0xfacc15);
-          if (isLaser) sfx.playLaser();
-          target.hp -= isLaser ? 42 : 22;
-        }
-      }
-    }
-  }
-
-  private findNearestEnemyTroop(pos: THREE.Vector3, myTeam: 'blue' | 'red', maxRange: number): TroopUnit | null {
-    let best: TroopUnit | null = null;
-    let bestD = maxRange;
-    for (const t of this.troops) {
-      if (t.team === myTeam || t.hp <= 0) continue;
-      const d = t.position.distanceTo(pos);
-      if (d < bestD) {
-        bestD = d;
-        best = t;
-      }
-    }
-    return best;
-  }
-
-  private updateTroops(dt: number) {
-    for (let i = this.troops.length - 1; i >= 0; i--) {
-      const t = this.troops[i];
-      if (t.hp <= 0) {
-        this.scene.remove(t.mesh);
-        disposeObject3D(t.mesh);
-        this.troops.splice(i, 1);
-        continue;
-      }
-
-      // Era 10 Bio-Regeneration
-      if (t.cfg.bioRegen && t.hp < t.maxHp) {
-        t.hp = Math.min(t.maxHp, t.hp + t.cfg.bioRegen * dt);
-      }
-
-      t.attackCooldown = Math.max(0, t.attackCooldown - dt);
-
-      const enemyBase = t.team === 'blue' ? RED_BASE_POS : BLUE_BASE_POS;
-      const enemyTroop = this.findNearestEnemyTroop(t.position, t.team, Math.max(12, t.cfg.range));
-
-      if (enemyTroop) {
-        const d = t.position.distanceTo(enemyTroop.position);
-        if (d <= t.cfg.range) {
-          t.mesh.lookAt(enemyTroop.position.x, t.position.y, enemyTroop.position.z);
-          if (t.attackCooldown <= 0) {
-            t.attackCooldown = 0.9;
-            enemyTroop.hp -= t.cfg.damage;
-            if (t.cfg.ranged) {
-              this.spawnProjectile(
-                t.position.clone().add(new THREE.Vector3(0, 1.1, 0)),
-                enemyTroop.position.clone().add(new THREE.Vector3(0, 1.0, 0)),
-                t.cfg.accentColor
-              );
-            }
-          }
-          continue;
-        }
-        this.moveTroopToward(t, enemyTroop.position, dt);
-        continue;
-      }
-
-      // March toward enemy base (steering toward nearest bridge if crossing river)
-      const distBase = t.position.distanceTo(enemyBase);
-      if (distBase <= Math.max(4.5, t.cfg.range)) {
-        if (t.attackCooldown <= 0) {
-          t.attackCooldown = 1.0;
-          if (t.team === 'blue') this.damageRedBase(t.cfg.damage);
-          else this.damageBlueBase(t.cfg.damage);
-          if (t.cfg.ranged) {
-            this.spawnProjectile(
-              t.position.clone().add(new THREE.Vector3(0, 1.1, 0)),
-              enemyBase.clone().add(new THREE.Vector3(0, 2, 0)),
-              t.cfg.accentColor
-            );
-          }
-        }
-      } else {
-        const goal = this.getBridgeWaypoint(t.position, enemyBase);
-        this.moveTroopToward(t, goal, dt);
-      }
-    }
-  }
-
-  private getBridgeWaypoint(pos: THREE.Vector3, target: THREE.Vector3): THREE.Vector3 {
-    // If on opposite side of river (x=48), steer toward bridge at z=18 or z=45
-    const crossesRiver = (pos.x < 37 && target.x > 58) || (pos.x > 59 && target.x < 38);
-    if (crossesRiver) {
-      const bridgeZ = Math.abs(pos.z - 18) < Math.abs(pos.z - 45) ? 18 : 45;
-      if (Math.abs(pos.z - bridgeZ) > 2.2) {
-        return new THREE.Vector3(pos.x < 48 ? 37 : 59, 6, bridgeZ);
-      }
-      return new THREE.Vector3(pos.x < 48 ? 61 : 35, 6, bridgeZ);
-    }
-    return target;
-  }
-
-  private moveTroopToward(t: TroopUnit, goal: THREE.Vector3, dt: number) {
-    const dx = goal.x - t.position.x;
-    const dz = goal.z - t.position.z;
-    const len = Math.hypot(dx, dz);
-    if (len < 0.1) return;
-    const step = t.cfg.speed * dt;
-    t.position.x = Math.max(2, Math.min(WORLD_X - 2, t.position.x + (dx / len) * step));
-    t.position.z = Math.max(2, Math.min(WORLD_Z - 2, t.position.z + (dz / len) * step));
-    const sy = this.world.getSurfaceY(t.position.x, t.position.z);
-    t.position.y = sy;
-    t.mesh.position.copy(t.position);
-    t.mesh.lookAt(goal.x, t.position.y, goal.z);
-  }
-
-  private updateProjectiles(dt: number) {
-    for (let i = this.projectiles.length - 1; i >= 0; i--) {
-      const p = this.projectiles[i];
-      const totalDist = Math.max(0.5, p.start.distanceTo(p.target));
-      p.progress += (p.speed * dt) / totalDist;
-      p.mesh.position.lerpVectors(p.start, p.target, Math.min(1, p.progress));
-      if (p.progress >= 1) {
-        this.scene.remove(p.mesh);
-        disposeObject3D(p.mesh);
-        this.projectiles.splice(i, 1);
-      }
-    }
-  }
-
   public emitSnapshot() {
-    let allyCount = 0;
-    let enemyCount = 0;
-    const troopsMini: Array<{ x: number; z: number; team: 'blue' | 'red' }> = [];
-    for (const t of this.troops) {
-      if (t.team === 'blue') allyCount++;
-      else enemyCount++;
-      troopsMini.push({ x: t.position.x, z: t.position.z, team: t.team });
-    }
-
     this.callbacks.onSnapshot({
-      playerEra: this.playerEra,
-      enemyEra: this.enemyAI.era,
-      difficulty: this.difficulty,
-      freePractice: this.freePractice,
-      resources: { ...this.resources },
-      blueBaseHp: Math.round(this.blueBaseHp),
-      blueBaseMaxHp: this.blueBaseMaxHp,
-      redBaseHp: Math.round(this.redBaseHp),
-      redBaseMaxHp: this.redBaseMaxHp,
-      allyCount,
-      enemyCount,
+      coords: {
+        x: Math.floor(this.playerPos.x),
+        y: Math.floor(this.playerPos.y),
+        z: Math.floor(this.playerPos.z),
+      },
+      daysPlayed: this.daysPlayed,
+      timeOfDay: this.timeOfDay,
+      isNight: this.isNight(),
+      rainEnabled: this.rainEnabled,
+      flying: this.flying,
+      inWater: this.inWater,
+      sprinting: this.input.sprint,
+      hotbar: this.hotbar,
+      activeSlot: this.activeSlot,
       activeVehicle: this.activeVehicle,
       nearVehicle: this.activeVehicle ? null : this.findNearestVehicle(6.5),
       screenFlashAlpha: this.nukes.screenFlashAlpha,
-      paused: this.paused,
-      warEnded: this.warEnded,
-      sandboxAfterWin: this.sandboxAfterWin,
-      playerPos: { x: this.playerPos.x, z: this.playerPos.z, yaw: this.yaw },
-      redBasePos: { x: RED_BASE_POS.x, z: RED_BASE_POS.z },
-      blueBasePos: { x: BLUE_BASE_POS.x, z: BLUE_BASE_POS.z },
-      troopsMini,
+      armor: { ...this.armor },
+      completedChallenges: [...this.completedChallenges],
     });
   }
 

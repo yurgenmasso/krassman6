@@ -1,41 +1,56 @@
 import * as THREE from 'three';
-import { BlockId } from '../types';
+import { BlockId, CustomBlockDef } from '../types';
 
 /**
- * Generates a 100% procedural 16x16-per-tile voxel texture atlas on HTML5 Canvas.
- * Grid: 8 columns x 4 rows = 32 tile slots (128x64 px total, crisp NearestFilter).
+ * 100% procedural 16x16 voxel texture atlas (8x8 = 64 tiles, 128x128 px).
+ * Includes 8 dynamic tile slots (Custom1..Custom8) for the kid-friendly Block Designer!
  */
 export const ATLAS_COLS = 8;
-export const ATLAS_ROWS = 4;
+export const ATLAS_ROWS = 8;
 const TILE_SIZE = 16;
 
-// Tile indices in the atlas
 export enum TileIndex {
   GrassTop = 0,
   GrassSide = 1,
   Dirt = 2,
-  Stone = 3,
-  WoodSide = 4,
-  WoodTop = 5,
-  Planks = 6,
-  Sand = 7,
-  Water = 8,
-  Leaves = 9,
-  Bronze = 10,
-  CastleStone = 11,
-  Brick = 12,
-  Steel = 13,
-  Asphalt = 14,
-  Glass = 15,
-  Bunker = 16,
-  TNTSide = 17,
-  TNTTop = 18,
-  NukeBlock = 19,
-  NeonTitanium = 20,
-  BioGlow = 21,
-  BlueCore = 22,
-  RedCore = 23,
-  GoldOre = 24,
+  WoodSide = 3,
+  WoodTop = 4,
+  Planks = 5,
+  Stone = 6,
+  Cobble = 7,
+  Brick = 8,
+  Sand = 9,
+  Water = 10,
+  Leaves = 11,
+  Glass = 12,
+  DoorClosed = 13,
+  DoorOpen = 14,
+  Fence = 15,
+  Stairs = 16,
+  GoldBlock = 17,
+  IronBlock = 18,
+  DiamondBlock = 19,
+  EmeraldBlock = 20,
+  RedBlock = 21,
+  BlueBlock = 22,
+  YellowBlock = 23,
+  GreenBlock = 24,
+  PurpleBlock = 25,
+  WhiteBlock = 26,
+  Lantern = 27,
+  Asphalt = 28,
+  TNTSide = 29,
+  TNTTop = 30,
+  SmallNuke = 31,
+  MegaNuke = 32,
+  Custom1 = 40,
+  Custom2 = 41,
+  Custom3 = 42,
+  Custom4 = 43,
+  Custom5 = 44,
+  Custom6 = 45,
+  Custom7 = 46,
+  Custom8 = 47,
 }
 
 function seededRandom(seed: number) {
@@ -67,32 +82,42 @@ function drawTile(
   painter(px, rand);
 }
 
-export function createVoxelAtlas(): {
-  opaqueMaterial: THREE.MeshLambertMaterial;
-  transparentMaterial: THREE.MeshLambertMaterial;
+function drawSolidNoise(
+  ctx: CanvasRenderingContext2D,
+  tileIdx: TileIndex,
+  tones: string[],
+  borderColor?: string
+) {
+  drawTile(ctx, tileIdx, (px, rand) => {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        if (borderColor && (x === 0 || y === 0 || x === 15 || y === 15)) {
+          px(x, y, borderColor);
+        } else {
+          px(x, y, tones[Math.floor(rand() * tones.length)]);
+        }
+      }
+    }
+  });
+}
+
+export interface VoxelAtlasBundle {
+  opaqueMaterial: THREE.MeshBasicMaterial;
+  transparentMaterial: THREE.MeshBasicMaterial;
+  emissiveMaterial: THREE.MeshBasicMaterial;
   tilePreviews: Map<BlockId, string>;
-} {
+  updateCustomBlockTile: (def: CustomBlockDef) => void;
+}
+
+export function createVoxelAtlas(): VoxelAtlasBundle {
   const canvas = document.createElement('canvas');
   canvas.width = ATLAS_COLS * TILE_SIZE;
   canvas.height = ATLAS_ROWS * TILE_SIZE;
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  // Grass Top
-  drawTile(ctx, TileIndex.GrassTop, (px, rand) => {
-    const tones = ['#4ade80', '#22c55e', '#16a34a', '#34d399'];
-    for (let y = 0; y < 16; y++)
-      for (let x = 0; x < 16; x++)
-        px(x, y, tones[Math.floor(rand() * tones.length)]);
-  });
-
-  // Dirt
-  drawTile(ctx, TileIndex.Dirt, (px, rand) => {
-    const tones = ['#78350f', '#92400e', '#713f12', '#6b3410'];
-    for (let y = 0; y < 16; y++)
-      for (let x = 0; x < 16; x++)
-        px(x, y, tones[Math.floor(rand() * tones.length)]);
-  });
+  drawSolidNoise(ctx, TileIndex.GrassTop, ['#4ade80', '#22c55e', '#16a34a', '#34d399']);
+  drawSolidNoise(ctx, TileIndex.Dirt, ['#78350f', '#92400e', '#713f12', '#6b3410']);
 
   // Grass Side
   drawTile(ctx, TileIndex.GrassSide, (px, rand) => {
@@ -100,18 +125,10 @@ export function createVoxelAtlas(): {
     const grass = ['#22c55e', '#16a34a', '#4ade80'];
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
-        const isGrass = y < 4 || (y === 4 && rand() > 0.45) || (y === 5 && rand() > 0.75);
+        const isGrass = y < 4 || (y === 4 && rand() > 0.45) || (y === 5 && rand() > 0.78);
         px(x, y, isGrass ? grass[Math.floor(rand() * grass.length)] : dirt[Math.floor(rand() * dirt.length)]);
       }
     }
-  });
-
-  // Stone
-  drawTile(ctx, TileIndex.Stone, (px, rand) => {
-    const tones = ['#94a3b8', '#64748b', '#7b8aa0', '#cbd5e1'];
-    for (let y = 0; y < 16; y++)
-      for (let x = 0; x < 16; x++)
-        px(x, y, tones[Math.floor(rand() * tones.length)]);
   });
 
   // Wood Side
@@ -129,9 +146,7 @@ export function createVoxelAtlas(): {
   drawTile(ctx, TileIndex.WoodTop, (px) => {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
-        const dx = Math.abs(x - 7.5);
-        const dy = Math.abs(y - 7.5);
-        const d = Math.max(dx, dy);
+        const d = Math.max(Math.abs(x - 7.5), Math.abs(y - 7.5));
         if (d > 6.5) px(x, y, '#451a03');
         else if (Math.floor(d) % 2 === 0) px(x, y, '#d97706');
         else px(x, y, '#b45309');
@@ -154,48 +169,14 @@ export function createVoxelAtlas(): {
     }
   });
 
-  // Sand
-  drawTile(ctx, TileIndex.Sand, (px, rand) => {
-    const tones = ['#fde047', '#facc15', '#fef08a', '#eab308'];
-    for (let y = 0; y < 16; y++)
-      for (let x = 0; x < 16; x++)
-        px(x, y, tones[Math.floor(rand() * tones.length)]);
-  });
+  drawSolidNoise(ctx, TileIndex.Stone, ['#94a3b8', '#64748b', '#7b8aa0', '#cbd5e1']);
 
-  // Water
-  drawTile(ctx, TileIndex.Water, (px, rand) => {
-    const tones = ['rgba(14,165,233,0.78)', 'rgba(56,189,248,0.78)', 'rgba(2,132,199,0.78)'];
-    for (let y = 0; y < 16; y++)
-      for (let x = 0; x < 16; x++)
-        px(x, y, (y === 3 || y === 11) && x % 4 < 2 ? 'rgba(224,242,254,0.85)' : tones[Math.floor(rand() * tones.length)]);
-  });
-
-  // Leaves
-  drawTile(ctx, TileIndex.Leaves, (px, rand) => {
-    const tones = ['#15803d', '#166534', '#22c55e', '#14532d'];
-    for (let y = 0; y < 16; y++)
-      for (let x = 0; x < 16; x++)
-        px(x, y, tones[Math.floor(rand() * tones.length)]);
-  });
-
-  // Bronze Wall
-  drawTile(ctx, TileIndex.Bronze, (px, rand) => {
-    const tones = ['#b45309', '#cd7f32', '#d97706', '#92400e'];
-    for (let y = 0; y < 16; y++) {
-      for (let x = 0; x < 16; x++) {
-        if (x === 0 || y === 0 || x === 15 || y === 15) px(x, y, '#78350f');
-        else if ((x === 3 || x === 12) && (y === 3 || y === 12)) px(x, y, '#fde68a');
-        else px(x, y, tones[Math.floor(rand() * tones.length)]);
-      }
-    }
-  });
-
-  // Castle Stone
-  drawTile(ctx, TileIndex.CastleStone, (px, rand) => {
+  // Cobble
+  drawTile(ctx, TileIndex.Cobble, (px, rand) => {
     const tones = ['#64748b', '#475569', '#94a3b8'];
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
-        const mortar = y % 8 === 0 || (Math.floor(y / 8) % 2 === 0 ? x % 8 === 0 : (x + 4) % 8 === 0);
+        const mortar = y % 5 === 0 || (Math.floor(y / 5) % 2 === 0 ? x % 6 === 0 : (x + 3) % 6 === 0);
         px(x, y, mortar ? '#334155' : tones[Math.floor(rand() * tones.length)]);
       }
     }
@@ -212,14 +193,104 @@ export function createVoxelAtlas(): {
     }
   });
 
-  // Steel
-  drawTile(ctx, TileIndex.Steel, (px, rand) => {
-    const tones = ['#64748b', '#475569', '#94a3b8'];
+  drawSolidNoise(ctx, TileIndex.Sand, ['#fde047', '#facc15', '#fef08a', '#eab308']);
+
+  // Water
+  drawTile(ctx, TileIndex.Water, (px, rand) => {
+    const tones = ['rgba(14,165,233,0.74)', 'rgba(56,189,248,0.74)', 'rgba(2,132,199,0.74)'];
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
-        if (x === 0 || y === 0 || x === 15 || y === 15) px(x, y, '#1e293b');
-        else if ((x === 2 || x === 13) && (y === 2 || y === 13)) px(x, y, '#e2e8f0');
-        else px(x, y, tones[Math.floor(rand() * tones.length)]);
+        px(
+          x,
+          y,
+          (y === 3 || y === 11) && x % 4 < 2 ? 'rgba(224,242,254,0.85)' : tones[Math.floor(rand() * tones.length)]
+        );
+      }
+    }
+  });
+
+  drawSolidNoise(ctx, TileIndex.Leaves, ['#15803d', '#166534', '#22c55e', '#14532d']);
+
+  // Glass with crisp pixel frame
+  drawTile(ctx, TileIndex.Glass, (px) => {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        if (x === 0 || y === 0 || x === 15 || y === 15) px(x, y, 'rgba(224,242,254,0.96)');
+        else if (x === 1 || y === 1 || x === 14 || y === 14) px(x, y, 'rgba(125,211,252,0.8)');
+        else if ((x === 4 && y === 3) || (x === 3 && y === 4) || (x === 11 && y === 12)) {
+          px(x, y, 'rgba(255,255,255,0.9)');
+        } else {
+          px(x, y, 'rgba(186,230,253,0.22)');
+        }
+      }
+    }
+  });
+
+  // Door Closed
+  drawTile(ctx, TileIndex.DoorClosed, (px) => {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        if (x === 0 || x === 15 || y === 0 || y === 15) px(x, y, '#451a03');
+        else if (x >= 4 && x <= 11 && y >= 2 && y <= 6) px(x, y, '#bae6fd'); // window
+        else if (x === 12 && (y === 9 || y === 10)) px(x, y, '#facc15'); // handle
+        else px(x, y, x % 4 === 0 ? '#78350f' : '#92400e');
+      }
+    }
+  });
+
+  // Door Open (semi-transparent frame)
+  drawTile(ctx, TileIndex.DoorOpen, (px) => {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        if (x < 3 || y === 0 || y === 15) px(x, y, '#78350f');
+        else px(x, y, 'rgba(0,0,0,0)');
+      }
+    }
+  });
+
+  // Fence
+  drawTile(ctx, TileIndex.Fence, (px) => {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const post = x >= 6 && x <= 9;
+        const rail = y === 4 || y === 5 || y === 10 || y === 11;
+        if (post || rail) px(x, y, post ? '#92400e' : '#b45309');
+      }
+    }
+  });
+
+  // Stairs
+  drawTile(ctx, TileIndex.Stairs, (px) => {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const band = Math.floor(y / 4);
+        px(x, y, y % 4 === 0 ? '#475569' : band % 2 === 0 ? '#94a3b8' : '#cbd5e1');
+      }
+    }
+  });
+
+  // Precious Metal & Gem Blocks
+  drawSolidNoise(ctx, TileIndex.GoldBlock, ['#facc15', '#eab308', '#fde047'], '#ca8a04');
+  drawSolidNoise(ctx, TileIndex.IronBlock, ['#e2e8f0', '#cbd5e1', '#f8fafc'], '#94a3b8');
+  drawSolidNoise(ctx, TileIndex.DiamondBlock, ['#22d3ee', '#06b6d4', '#67e8f9'], '#0891b2');
+  drawSolidNoise(ctx, TileIndex.EmeraldBlock, ['#10b981', '#059669', '#34d399'], '#047857');
+
+  // Color Blocks
+  drawSolidNoise(ctx, TileIndex.RedBlock, ['#ef4444', '#dc2626', '#f87171'], '#b91c1c');
+  drawSolidNoise(ctx, TileIndex.BlueBlock, ['#3b82f6', '#2563eb', '#60a5fa'], '#1d4ed8');
+  drawSolidNoise(ctx, TileIndex.YellowBlock, ['#eab308', '#facc15', '#fde047'], '#ca8a04');
+  drawSolidNoise(ctx, TileIndex.GreenBlock, ['#22c55e', '#16a34a', '#4ade80'], '#15803d');
+  drawSolidNoise(ctx, TileIndex.PurpleBlock, ['#a855f7', '#9333ea', '#c084fc'], '#7e22ce');
+  drawSolidNoise(ctx, TileIndex.WhiteBlock, ['#f8fafc', '#f1f5f9', '#e2e8f0'], '#cbd5e1');
+
+  // Glowing Lantern
+  drawTile(ctx, TileIndex.Lantern, (px) => {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        if (x < 2 || y < 2 || x > 13 || y > 13) px(x, y, '#451a03');
+        else if (x === 2 || y === 2 || x === 13 || y === 13) px(x, y, '#f59e0b');
+        else if (x >= 5 && x <= 10 && y >= 5 && y <= 10) px(x, y, '#ffffff');
+        else px(x, y, '#fef08a');
       }
     }
   });
@@ -235,44 +306,14 @@ export function createVoxelAtlas(): {
     }
   });
 
-  // Glass
-  drawTile(ctx, TileIndex.Glass, (px) => {
-    for (let y = 0; y < 16; y++) {
-      for (let x = 0; x < 16; x++) {
-        if (x === 0 || y === 0 || x === 15 || y === 15) px(x, y, 'rgba(186,230,253,0.92)');
-        else if ((x === 3 && y === 3) || (x === 4 && y === 2) || (x === 12 && y === 12)) {
-          px(x, y, 'rgba(255,255,255,0.85)');
-        } else {
-          px(x, y, 'rgba(125,211,252,0.32)');
-        }
-      }
-    }
-  });
-
-  // Bunker Concrete
-  drawTile(ctx, TileIndex.Bunker, (px, rand) => {
-    const tones = ['#52525b', '#3f3f46', '#71717a'];
-    for (let y = 0; y < 16; y++) {
-      for (let x = 0; x < 16; x++) {
-        if (y === 0 || y === 15) px(x, y, '#27272a');
-        else if (y === 2 && x % 4 < 2) px(x, y, '#eab308');
-        else px(x, y, tones[Math.floor(rand() * tones.length)]);
-      }
-    }
-  });
-
-  // TNT Side
+  // TNT
   drawTile(ctx, TileIndex.TNTSide, (px) => {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
-        if (y >= 5 && y <= 10) {
-          px(x, y, '#f8fafc');
-        } else {
-          px(x, y, x % 3 === 0 ? '#b91c1c' : '#ef4444');
-        }
+        if (y >= 5 && y <= 10) px(x, y, '#f8fafc');
+        else px(x, y, x % 3 === 0 ? '#b91c1c' : '#ef4444');
       }
     }
-    // Simple pixel "TNT" marks
     for (let x = 2; x <= 4; x++) px(x, 6, '#0f172a');
     for (let y = 6; y <= 9; y++) px(3, y, '#0f172a');
     for (let y = 6; y <= 9; y++) {
@@ -285,7 +326,6 @@ export function createVoxelAtlas(): {
     for (let y = 6; y <= 9; y++) px(12, y, '#0f172a');
   });
 
-  // TNT Top
   drawTile(ctx, TileIndex.TNTTop, (px) => {
     for (let y = 0; y < 16; y++)
       for (let x = 0; x < 16; x++)
@@ -294,80 +334,33 @@ export function createVoxelAtlas(): {
     px(8, 7, '#facc15');
   });
 
-  // Nuke Block
-  drawTile(ctx, TileIndex.NukeBlock, (px) => {
+  // Small Nuke
+  drawTile(ctx, TileIndex.SmallNuke, (px) => {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const border = x < 2 || y < 2 || x > 13 || y > 13;
-        if (border) {
-          px(x, y, (x + y) % 4 < 2 ? '#facc15' : '#0f172a');
-        } else {
-          const dx = x - 7.5;
-          const dy = y - 7.5;
-          const dist = Math.hypot(dx, dy);
-          px(x, y, dist < 2.2 ? '#0f172a' : dist < 5.2 && ((x > 7 && y < 8) || (x < 8 && y < 8) || y > 9) ? '#0f172a' : '#facc15');
-        }
+        if (border) px(x, y, (x + y) % 4 < 2 ? '#facc15' : '#0f172a');
+        else px(x, y, Math.hypot(x - 7.5, y - 7.5) < 3.5 ? '#0f172a' : '#facc15');
       }
     }
   });
 
-  // Neon Titanium
-  drawTile(ctx, TileIndex.NeonTitanium, (px) => {
+  // Mega Nuke
+  drawTile(ctx, TileIndex.MegaNuke, (px) => {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
-        if (x === 1 || y === 1 || x === 14 || y === 14) px(x, y, '#22d3ee');
-        else if (x === 0 || y === 0 || x === 15 || y === 15) px(x, y, '#0f172a');
-        else if (x === 7 || y === 7) px(x, y, '#0891b2');
-        else px(x, y, '#1e293b');
+        const border = x < 2 || y < 2 || x > 13 || y > 13;
+        if (border) px(x, y, (x + y) % 4 < 2 ? '#f97316' : '#0f172a');
+        else px(x, y, Math.hypot(x - 7.5, y - 7.5) < 4 ? '#ef4444' : '#facc15');
       }
     }
   });
 
-  // Bio-Glow
-  drawTile(ctx, TileIndex.BioGlow, (px, rand) => {
-    const tones = ['#065f46', '#047857', '#10b981'];
-    for (let y = 0; y < 16; y++) {
-      for (let x = 0; x < 16; x++) {
-        const vein = (x + y) % 7 === 0 || (x - y + 16) % 9 === 0;
-        px(x, y, vein ? '#a3e635' : tones[Math.floor(rand() * tones.length)]);
-      }
-    }
-  });
-
-  // Blue Core
-  drawTile(ctx, TileIndex.BlueCore, (px) => {
-    for (let y = 0; y < 16; y++) {
-      for (let x = 0; x < 16; x++) {
-        const d = Math.hypot(x - 7.5, y - 7.5);
-        if (d < 3.5) px(x, y, '#93c5fd');
-        else if (d < 6) px(x, y, '#2563eb');
-        else px(x, y, '#1e3a8a');
-      }
-    }
-  });
-
-  // Red Core
-  drawTile(ctx, TileIndex.RedCore, (px) => {
-    for (let y = 0; y < 16; y++) {
-      for (let x = 0; x < 16; x++) {
-        const d = Math.hypot(x - 7.5, y - 7.5);
-        if (d < 3.5) px(x, y, '#fca5a5');
-        else if (d < 6) px(x, y, '#dc2626');
-        else px(x, y, '#7f1d1d');
-      }
-    }
-  });
-
-  // Gold / Metal Ore
-  drawTile(ctx, TileIndex.GoldOre, (px, rand) => {
-    const stone = ['#64748b', '#94a3b8', '#475569'];
-    for (let y = 0; y < 16; y++) {
-      for (let x = 0; x < 16; x++) {
-        const ore = rand() > 0.84;
-        px(x, y, ore ? '#f59e0b' : stone[Math.floor(rand() * stone.length)]);
-      }
-    }
-  });
+  // Initialize default placeholder patterns for Custom1..Custom8
+  const defaultCustomColors = ['#38bdf8', '#f472b6', '#a3e635', '#fb923c', '#c084fc', '#facc15', '#2dd4bf', '#f87171'];
+  for (let i = 0; i < 8; i++) {
+    drawSolidNoise(ctx, (TileIndex.Custom1 + i) as TileIndex, [defaultCustomColors[i], '#ffffff'], '#1e293b');
+  }
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.magFilter = THREE.NearestFilter;
@@ -375,61 +368,69 @@ export function createVoxelAtlas(): {
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.needsUpdate = true;
 
-  const opaqueMaterial = new THREE.MeshLambertMaterial({
+  // MeshBasicMaterial with baked Minecraft-style vertex colors + AO = 0 GPU lighting cost (60 FPS on Android!)
+  const opaqueMaterial = new THREE.MeshBasicMaterial({
     map: texture,
     vertexColors: true,
   });
 
-  const transparentMaterial = new THREE.MeshLambertMaterial({
+  const transparentMaterial = new THREE.MeshBasicMaterial({
     map: texture,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.88,
     depthWrite: false,
     vertexColors: true,
     side: THREE.DoubleSide,
   });
 
-  // Create small data-URL preview icons for UI hotbar
+  // Always full brightness even at night (for Lanterns!)
+  const emissiveMaterial = new THREE.MeshBasicMaterial({
+    map: texture,
+    vertexColors: true,
+  });
+
   const tilePreviews = new Map<BlockId, string>();
   const previewCanvas = document.createElement('canvas');
   previewCanvas.width = 16;
   previewCanvas.height = 16;
   const pCtx = previewCanvas.getContext('2d')!;
 
-  const blockToPreviewTile: Array<[BlockId, TileIndex]> = [
-    [BlockId.Grass, TileIndex.GrassSide],
-    [BlockId.Dirt, TileIndex.Dirt],
-    [BlockId.Stone, TileIndex.Stone],
-    [BlockId.Wood, TileIndex.WoodSide],
-    [BlockId.Planks, TileIndex.Planks],
-    [BlockId.Sand, TileIndex.Sand],
-    [BlockId.Water, TileIndex.Water],
-    [BlockId.Leaves, TileIndex.Leaves],
-    [BlockId.Bronze, TileIndex.Bronze],
-    [BlockId.CastleStone, TileIndex.CastleStone],
-    [BlockId.Brick, TileIndex.Brick],
-    [BlockId.Steel, TileIndex.Steel],
-    [BlockId.Asphalt, TileIndex.Asphalt],
-    [BlockId.Glass, TileIndex.Glass],
-    [BlockId.Bunker, TileIndex.Bunker],
-    [BlockId.TNT, TileIndex.TNTSide],
-    [BlockId.NukeBlock, TileIndex.NukeBlock],
-    [BlockId.NeonTitanium, TileIndex.NeonTitanium],
-    [BlockId.BioGlow, TileIndex.BioGlow],
-    [BlockId.BlueCore, TileIndex.BlueCore],
-    [BlockId.RedCore, TileIndex.RedCore],
-    [BlockId.GoldOre, TileIndex.GoldOre],
-  ];
-
-  for (const [bId, tIdx] of blockToPreviewTile) {
+  const refreshPreview = (bId: BlockId, tIdx: TileIndex) => {
     const col = tIdx % ATLAS_COLS;
     const row = Math.floor(tIdx / ATLAS_COLS);
     pCtx.clearRect(0, 0, 16, 16);
     pCtx.drawImage(canvas, col * 16, row * 16, 16, 16, 0, 0, 16, 16);
     tilePreviews.set(bId, previewCanvas.toDataURL());
+  };
+
+  for (let b = 1; b <= BlockId.Custom8; b++) {
+    refreshPreview(b as BlockId, getTileForFace(b as BlockId, 'side'));
   }
 
-  return { opaqueMaterial, transparentMaterial, tilePreviews };
+  const updateCustomBlockTile = (def: CustomBlockDef) => {
+    const tIdx = (TileIndex.Custom1 + def.slot) as TileIndex;
+    const col = tIdx % ATLAS_COLS;
+    const row = Math.floor(tIdx / ATLAS_COLS);
+    const ox = col * TILE_SIZE;
+    const oy = row * TILE_SIZE;
+
+    for (let i = 0; i < 256; i++) {
+      const px = i % 16;
+      const py = Math.floor(i / 16);
+      ctx.fillStyle = def.pixels[i] || '#ffffff';
+      ctx.fillRect(ox + px, oy + py, 1, 1);
+    }
+    texture.needsUpdate = true;
+    refreshPreview(def.blockId, tIdx);
+  };
+
+  return {
+    opaqueMaterial,
+    transparentMaterial,
+    emissiveMaterial,
+    tilePreviews,
+    updateCustomBlockTile,
+  };
 }
 
 export function getTileForFace(block: BlockId, faceDir: 'top' | 'bottom' | 'side'): TileIndex {
@@ -440,46 +441,71 @@ export function getTileForFace(block: BlockId, faceDir: 'top' | 'bottom' | 'side
       return TileIndex.GrassSide;
     case BlockId.Dirt:
       return TileIndex.Dirt;
-    case BlockId.Stone:
-      return TileIndex.Stone;
     case BlockId.Wood:
       return faceDir === 'side' ? TileIndex.WoodSide : TileIndex.WoodTop;
     case BlockId.Planks:
       return TileIndex.Planks;
+    case BlockId.Stone:
+      return TileIndex.Stone;
+    case BlockId.Cobble:
+      return TileIndex.Cobble;
+    case BlockId.Brick:
+      return TileIndex.Brick;
     case BlockId.Sand:
       return TileIndex.Sand;
     case BlockId.Water:
       return TileIndex.Water;
     case BlockId.Leaves:
       return TileIndex.Leaves;
-    case BlockId.Bronze:
-      return TileIndex.Bronze;
-    case BlockId.CastleStone:
-      return TileIndex.CastleStone;
-    case BlockId.Brick:
-      return TileIndex.Brick;
-    case BlockId.Steel:
-      return TileIndex.Steel;
-    case BlockId.Asphalt:
-      return TileIndex.Asphalt;
     case BlockId.Glass:
       return TileIndex.Glass;
-    case BlockId.Bunker:
-      return TileIndex.Bunker;
+    case BlockId.DoorClosed:
+      return TileIndex.DoorClosed;
+    case BlockId.DoorOpen:
+      return TileIndex.DoorOpen;
+    case BlockId.Fence:
+      return TileIndex.Fence;
+    case BlockId.Stairs:
+      return TileIndex.Stairs;
+    case BlockId.GoldBlock:
+      return TileIndex.GoldBlock;
+    case BlockId.IronBlock:
+      return TileIndex.IronBlock;
+    case BlockId.DiamondBlock:
+      return TileIndex.DiamondBlock;
+    case BlockId.EmeraldBlock:
+      return TileIndex.EmeraldBlock;
+    case BlockId.RedBlock:
+      return TileIndex.RedBlock;
+    case BlockId.BlueBlock:
+      return TileIndex.BlueBlock;
+    case BlockId.YellowBlock:
+      return TileIndex.YellowBlock;
+    case BlockId.GreenBlock:
+      return TileIndex.GreenBlock;
+    case BlockId.PurpleBlock:
+      return TileIndex.PurpleBlock;
+    case BlockId.WhiteBlock:
+      return TileIndex.WhiteBlock;
+    case BlockId.Lantern:
+      return TileIndex.Lantern;
+    case BlockId.Asphalt:
+      return TileIndex.Asphalt;
     case BlockId.TNT:
       return faceDir === 'side' ? TileIndex.TNTSide : TileIndex.TNTTop;
-    case BlockId.NukeBlock:
-      return TileIndex.NukeBlock;
-    case BlockId.NeonTitanium:
-      return TileIndex.NeonTitanium;
-    case BlockId.BioGlow:
-      return TileIndex.BioGlow;
-    case BlockId.BlueCore:
-      return TileIndex.BlueCore;
-    case BlockId.RedCore:
-      return TileIndex.RedCore;
-    case BlockId.GoldOre:
-      return TileIndex.GoldOre;
+    case BlockId.SmallNuke:
+      return TileIndex.SmallNuke;
+    case BlockId.MegaNuke:
+      return TileIndex.MegaNuke;
+    case BlockId.Custom1:
+    case BlockId.Custom2:
+    case BlockId.Custom3:
+    case BlockId.Custom4:
+    case BlockId.Custom5:
+    case BlockId.Custom6:
+    case BlockId.Custom7:
+    case BlockId.Custom8:
+      return (TileIndex.Custom1 + (block - BlockId.Custom1)) as TileIndex;
     default:
       return TileIndex.Stone;
   }
