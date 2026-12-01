@@ -31,22 +31,22 @@ export const NUKE_CATALOG: Record<NukeId, NukeMeta> = {
     id: 'bomba_nuclear',
     name: 'Bomba Nuclear (Remota)',
     icon: '☢️',
-    r1Crater: 5.5,
-    r2Radiation: 14,
-    r3Shockwave: 21,
+    r1Crater: 6.5,
+    r2Radiation: 80,
+    r3Shockwave: 100,
     isNuclear: true,
     blockId: BlockId.NukeBomb,
-    hint: 'NO detona sola: colócala y actívala con el Detonador Nuclear',
+    hint: 'NO detona sola: colócala y actívala con el Detonador Nuclear (80m radiación / 100m onda)',
   },
   misil_nuclear: {
     id: 'misil_nuclear',
     name: 'Misil Nuclear Balístico',
     icon: '🚀',
-    r1Crater: 6.2,
-    r2Radiation: 15.5,
-    r3Shockwave: 23,
+    r1Crater: 7.2,
+    r2Radiation: 80,
+    r3Shockwave: 100,
     isNuclear: true,
-    hint: 'Lanzamiento balístico con física nuclear en 3 anillos',
+    hint: 'Lanzamiento balístico con radiación de 80 bloques y onda expansiva de 100 bloques',
   },
 };
 
@@ -73,9 +73,22 @@ interface ActiveMissile {
   duration: number;
 }
 
+interface DustPuff {
+  mesh: THREE.Mesh;
+  angle: number;
+  baseY: number;
+  radialOffset: number;
+  scaleMult: number;
+  speedJitter: number;
+}
+
 interface MushroomCloud {
   group: THREE.Group;
-  shockwave: THREE.Mesh;
+  mushroomStem: THREE.Group;
+  dustFront: THREE.Group;
+  dustPuffs: DustPuff[];
+  dustMats: THREE.MeshBasicMaterial[];
+  maxRadius: number;
   age: number;
   maxAge: number;
   isNuclear: boolean;
@@ -157,6 +170,7 @@ export class NukeSystem {
   private clouds: MushroomCloud[] = [];
   public radiationZones: RadiationZone[] = [];
   public screenFlashAlpha = 0;
+  public cameraShake = 0;
 
   constructor(
     private scene: THREE.Scene,
@@ -257,15 +271,17 @@ export class NukeSystem {
   public detonateSimpleTNT(center: THREE.Vector3) {
     sfx.playNukeExplosion(false);
     this.screenFlashAlpha = 0.25;
+    this.cameraShake = Math.max(this.cameraShake, 0.35);
     this.world.carveSimpleCrater(center.x, center.y, center.z, 3.6);
-    this.spawnVisualCloud(center, false);
+    this.spawnVisualCloud(center, false, 8);
   }
 
   public detonateNuclear3Rings(center: THREE.Vector3, meta: NukeMeta) {
     sfx.playNukeExplosion(true);
     this.screenFlashAlpha = 0.92;
+    this.cameraShake = 1.0;
 
-    // Ring 1 (Crater) + Ring 2 (Leaf strip & Yellow grass) + Ring 3 (Light outer shockwave)
+    // Progressive 80m Radiation + 100m Shockwave (1-2 chunks/frame, zero mobile lag!)
     this.world.applyNuclear3Rings(
       center.x,
       center.y,
@@ -278,16 +294,18 @@ export class NukeSystem {
     this.radiationZones.push({
       center: center.clone(),
       radius: meta.r2Radiation,
-      remaining: 65,
+      remaining: 75,
     });
 
     this.onNuclearBlast(center, meta.r1Crater, meta.r2Radiation, meta.r3Shockwave);
-    this.spawnVisualCloud(center, true);
+    this.spawnVisualCloud(center, true, meta.r3Shockwave);
   }
 
-  private spawnVisualCloud(center: THREE.Vector3, isNuclear: boolean) {
+  private spawnVisualCloud(center: THREE.Vector3, isNuclear: boolean, maxRadius: number) {
     const group = new THREE.Group();
     group.position.copy(center);
+
+    const mushroomStem = new THREE.Group();
     const stemMat = new THREE.MeshBasicMaterial({
       color: isNuclear ? 0xf97316 : 0x64748b,
       transparent: true,
@@ -300,40 +318,64 @@ export class NukeSystem {
     });
 
     if (isNuclear) {
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 2.8, 12, 12), stemMat);
-      stem.position.y = 6;
-      const cap = new THREE.Mesh(new THREE.SphereGeometry(6.0, 14, 10), capMat);
-      cap.scale.set(1.4, 0.72, 1.4);
-      cap.position.y = 13.2;
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(4.4, 1.1, 8, 16), stemMat);
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 3.4, 15, 12), stemMat);
+      stem.position.y = 7.5;
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(7.2, 14, 10), capMat);
+      cap.scale.set(1.5, 0.72, 1.5);
+      cap.position.y = 16.5;
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(5.2, 1.3, 8, 16), stemMat);
       ring.rotation.x = Math.PI / 2;
-      ring.position.y = 8.8;
-      group.add(stem, cap, ring);
+      ring.position.y = 11.2;
+      mushroomStem.add(stem, cap, ring);
     } else {
       const puff = new THREE.Mesh(new THREE.SphereGeometry(2.8, 10, 8), capMat);
       puff.position.y = 1.8;
-      group.add(puff);
+      mushroomStem.add(puff);
     }
+    group.add(mushroomStem);
 
-    const shockwave = new THREE.Mesh(
-      new THREE.RingGeometry(1.4, 2.8, 24),
-      new THREE.MeshBasicMaterial({
-        color: isNuclear ? 0xfef08a : 0xfb923c,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.88,
-      })
+    // Realistic Volumetric Expanding Dust & Debris Cloud Front (replaces flat ring!)
+    const dustFront = new THREE.Group();
+    const dustPuffs: DustPuff[] = [];
+    const dustColors = isNuclear
+      ? [0x78716c, 0xa8a29e, 0x57534e, 0xd6d3d1, 0x92400e, 0x64748b]
+      : [0x94a3b8, 0x78716c, 0x57534e];
+    const dustMats = dustColors.map(
+      (col) =>
+        new THREE.MeshBasicMaterial({
+          color: col,
+          transparent: true,
+          opacity: isNuclear ? 0.78 : 0.65,
+          depthWrite: false,
+        })
     );
-    shockwave.rotation.x = -Math.PI / 2;
-    shockwave.position.y = 0.6;
-    group.add(shockwave);
+    const puffGeo = new THREE.DodecahedronGeometry(isNuclear ? 2.4 : 1.0, 0);
+    const puffCount = isNuclear ? 56 : 16;
+
+    for (let i = 0; i < puffCount; i++) {
+      const angle = (i / puffCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.14;
+      const mat = dustMats[i % dustMats.length];
+      const mesh = new THREE.Mesh(puffGeo, mat);
+      const baseY = isNuclear ? 0.8 + (i % 3) * 1.45 + Math.random() * 0.9 : 0.5 + Math.random() * 0.8;
+      const radialOffset = (Math.random() - 0.5) * (isNuclear ? 4.5 : 1.2);
+      const scaleMult = 0.75 + Math.random() * 0.85;
+      const speedJitter = 0.92 + Math.random() * 0.16;
+      mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      dustFront.add(mesh);
+      dustPuffs.push({ mesh, angle, baseY, radialOffset, scaleMult, speedJitter });
+    }
+    group.add(dustFront);
 
     this.scene.add(group);
     this.clouds.push({
       group,
-      shockwave,
+      mushroomStem,
+      dustFront,
+      dustPuffs,
+      dustMats,
+      maxRadius,
       age: 0,
-      maxAge: isNuclear ? 7.5 : 1.9,
+      maxAge: isNuclear ? 6.5 : 1.9,
       isNuclear,
     });
   }
@@ -341,6 +383,9 @@ export class NukeSystem {
   public update(dt: number) {
     if (this.screenFlashAlpha > 0) {
       this.screenFlashAlpha = Math.max(0, this.screenFlashAlpha - dt * 1.35);
+    }
+    if (this.cameraShake > 0) {
+      this.cameraShake = Math.max(0, this.cameraShake - dt * 0.38);
     }
 
     for (let i = this.radiationZones.length - 1; i >= 0; i--) {
@@ -385,13 +430,34 @@ export class NukeSystem {
     for (let i = this.clouds.length - 1; i >= 0; i--) {
       const c = this.clouds[i];
       c.age += dt;
-      const t = c.age / c.maxAge;
-      const s = c.isNuclear ? 0.45 + Math.min(1.5, t * 2.2) : 0.6 + t;
-      c.group.scale.set(s, s, s);
-      c.group.position.y += dt * (c.isNuclear ? 1.1 : 0.6);
-      const sw = 1 + t * (c.isNuclear ? 12 : 4);
-      c.shockwave.scale.set(sw, sw, 1);
-      (c.shockwave.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.88 * (1 - t));
+      const t = Math.min(1, c.age / c.maxAge);
+
+      // Rising mushroom cloud
+      const s = c.isNuclear ? 0.55 + Math.min(1.8, t * 2.4) : 0.6 + t;
+      c.mushroomStem.scale.set(s, s, s);
+      c.mushroomStem.position.y += dt * (c.isNuclear ? 1.35 : 0.6);
+
+      // Fast expanding volumetric dust & debris cloud front reaching 100 blocks!
+      const waveProgress = Math.min(1, c.age / (c.isNuclear ? 4.4 : 1.3));
+      const easeOut = 1 - Math.pow(1 - waveProgress, 1.85);
+      const radius = 2 + easeOut * (c.maxRadius - 2);
+      const billowScale = c.isNuclear ? 1.0 + easeOut * 2.8 : 0.8 + easeOut * 1.4;
+
+      for (const p of c.dustPuffs) {
+        const r = Math.max(1, radius * p.speedJitter + p.radialOffset);
+        p.mesh.position.set(
+          Math.cos(p.angle) * r,
+          p.baseY + easeOut * (c.isNuclear ? 4.2 : 1.2),
+          Math.sin(p.angle) * r
+        );
+        const ps = p.scaleMult * billowScale;
+        p.mesh.scale.set(ps * 1.35, ps * 0.95, ps * 1.35);
+        p.mesh.rotation.y += dt * 0.9;
+      }
+
+      const dustOpacity = Math.max(0, (c.isNuclear ? 0.78 : 0.65) * (1 - Math.pow(t, 1.6)));
+      for (const mat of c.dustMats) mat.opacity = dustOpacity;
+
       if (c.age >= c.maxAge) {
         this.scene.remove(c.group);
         disposeObj(c.group);

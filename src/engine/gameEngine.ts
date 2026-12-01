@@ -30,7 +30,6 @@ import {
 import {
   BLOCK_CATALOG,
   BUCKET_ITEMS,
-  CREATIVE_DEFAULT_HOTBAR,
   CROP_SEEDS,
   FOOD_ITEMS,
   SHOTGUN_CATALOG,
@@ -50,7 +49,8 @@ import { ANIMAL_CATALOG, createAnimalMesh, LiveAnimal } from '../mods/animals';
 import { createUprightHumanNpc, LiveNpc, NPC_CATALOG } from '../mods/npcs';
 import { sfx } from '../audio/sfx';
 
-const SAVE_KEY = 'krassman_2_0_0_save';
+const SAVE_KEY = 'krassman_2_1_0_save';
+const LEGACY_SAVE_KEY = 'krassman_2_0_0_save';
 
 function disposeObject3D(obj: THREE.Object3D) {
   obj.traverse((child) => {
@@ -151,8 +151,8 @@ export class KrassmanEngine {
     nitro: false,
   };
 
-  // Inventory, Bag, Armor & 20-Slot Custom Blocks
-  public hotbar: Array<HotbarItem | null> = CREATIVE_DEFAULT_HOTBAR.map((i) => (i ? { ...i } : null));
+  // Inventory, Bag, Armor & 20-Slot Custom Blocks (always starts clean!)
+  public hotbar: Array<HotbarItem | null> = SURVIVAL_EMPTY_HOTBAR.map(() => null);
   public bag: Record<string, number> = {};
   public activeSlot = 0;
   public armor: ArmorSet = { casco: 'none', pechera: 'none', pantalon: 'none', botas: 'none' };
@@ -208,39 +208,31 @@ export class KrassmanEngine {
       this.atlas.emissiveMaterial,
       {
         onNaturalFurniture: (type, x, y, z, rotY) => {
-          if (this.furnitureRecords.length < 70) {
-            this.restoreFurniture({
-              id: `nf_${Math.floor(x)}_${Math.floor(y)}_${Math.floor(z)}_${type}`,
-              type,
-              x,
-              y,
-              z,
-              rotY,
-            });
-          }
+          this.restoreFurniture({
+            id: `nf_${Math.floor(x)}_${Math.floor(y)}_${Math.floor(z)}_${type}`,
+            type,
+            x,
+            y,
+            z,
+            rotY,
+          });
         },
         onNaturalVaultDoor: (vaultNumber, x, y, z, rotY) => {
-          if (this.vaultDoors.length < 20) {
-            this.restoreVaultDoor({
-              id: `nvd_${Math.floor(x)}_${Math.floor(z)}`,
-              vaultNumber,
-              x,
-              y,
-              z,
-              rotY,
-              open: false,
-            });
-          }
+          this.restoreVaultDoor({
+            id: `nvd_${Math.floor(x)}_${Math.floor(z)}`,
+            vaultNumber,
+            x,
+            y,
+            z,
+            rotY,
+            open: false,
+          });
         },
         onNaturalNpc: (type, x, y, z) => {
-          if (this.npcs.length < 28) {
-            this.spawnNpcInternal(type, new THREE.Vector3(x, y, z));
-          }
+          this.spawnNpcInternal(type, new THREE.Vector3(x, y, z));
         },
         onNaturalAnimal: (type, x, y, z) => {
-          if (this.animals.length < 26) {
-            this.spawnAnimalInternal(type, new THREE.Vector3(x, y, z));
-          }
+          this.spawnAnimalInternal(type, new THREE.Vector3(x, y, z));
         },
       }
     );
@@ -274,7 +266,7 @@ export class KrassmanEngine {
 
   public hasSavedGame(): boolean {
     try {
-      return !!localStorage.getItem(SAVE_KEY);
+      return !!(localStorage.getItem(SAVE_KEY) || localStorage.getItem(LEGACY_SAVE_KEY));
     } catch {
       return false;
     }
@@ -314,15 +306,11 @@ export class KrassmanEngine {
     this.raining = settings.rainMode === 'on';
     this.rainWeatherTimer = 65;
 
-    // CRITICAL REQUIREMENT: Survival starts COMPLETELY EMPTY!
-    if (settings.mode === 'supervivencia') {
-      this.hotbar = SURVIVAL_EMPTY_HOTBAR.map(() => null);
-      this.bag = {};
-      this.armor = { casco: 'none', pechera: 'none', pantalon: 'none', botas: 'none' };
-    } else {
-      this.hotbar = CREATIVE_DEFAULT_HOTBAR.map((i) => (i ? { ...i } : null));
-      this.bag = {};
-    }
+    // Krassman 2.1.0: Every new world starts with a COMPLETELY CLEAN/EMPTY hotbar & inventory!
+    // (In Creative mode, the player opens the full catalog anytime to equip items.)
+    this.hotbar = SURVIVAL_EMPTY_HOTBAR.map(() => null);
+    this.bag = {};
+    this.armor = { casco: 'none', pechera: 'none', pantalon: 'none', botas: 'none' };
     this.activeSlot = 0;
 
     // Spawn initial upright Villager, Modern Military (with shotgun) & Cow ahead in meadow!
@@ -342,10 +330,10 @@ export class KrassmanEngine {
 
   public loadSavedGame(overrideSettings?: Partial<GameSettings>): boolean {
     try {
-      const raw = localStorage.getItem(SAVE_KEY);
+      const raw = localStorage.getItem(SAVE_KEY) || localStorage.getItem(LEGACY_SAVE_KEY);
       if (!raw) return false;
       const data = JSON.parse(raw) as SaveData200;
-      if (data.version !== '2.0.0') return false;
+      if (data.version !== '2.0.0' && data.version !== '2.1.0') return false;
 
       this.clearDynamicEntities();
       this.nukes.clearAll();
@@ -403,7 +391,7 @@ export class KrassmanEngine {
   public saveProgress() {
     try {
       const save: SaveData200 = {
-        version: '2.0.0',
+        version: '2.1.0',
         timestamp: Date.now(),
         seed: this.world.seed,
         settings: { ...this.settings },
@@ -530,7 +518,7 @@ export class KrassmanEngine {
   }
 
   /**
-   * UNTOUCHED Block Creator save logic — ONLY capacity expanded to MAX_CUSTOM_BLOCKS (20)!
+   * 34x34 Block Creator save logic (capacity = MAX_CUSTOM_BLOCKS = 20)
    */
   public saveCustomBlock(name: string, pixels: string[], slotIndex?: number): CustomBlockDef {
     const slot =
@@ -541,7 +529,13 @@ export class KrassmanEngine {
         : MAX_CUSTOM_BLOCKS - 1;
     const blockId = (BlockId.Custom1 + slot) as BlockId;
     const cleanName = name.trim() || `Mi Bloque ${slot + 1}`;
-    const def: CustomBlockDef = { slot, blockId, name: cleanName, pixels: pixels.slice(0, 256) };
+    const def: CustomBlockDef = {
+      slot,
+      blockId,
+      name: cleanName,
+      pixels: pixels.slice(0, 34 * 34),
+      gridSize: 34,
+    };
 
     const idx = this.customBlocks.findIndex((b) => b.slot === slot);
     if (idx >= 0) this.customBlocks[idx] = def;
@@ -566,30 +560,40 @@ export class KrassmanEngine {
     // Check that any nearby Vault Door is closed!
     for (const vd of this.vaultDoors) {
       const d = Math.hypot(vd.record.x - pos.x, vd.record.z - pos.z);
-      if (d < 16 && vd.record.open) return false;
+      if (d < 26 && vd.record.open) return false;
     }
     return true;
   }
 
   private handleNuclearBlastEffects(center: THREE.Vector3, r1: number, r2: number, r3: number) {
-    // Player check
+    // Player check (up to 100-block shockwave!)
     const dp = this.playerPos.distanceTo(center);
     if (dp <= r3 && !this.isInsideSealedShelter(this.playerPos)) {
       if (dp <= r1 && this.settings.mode === 'supervivencia') {
         this.health = 0;
       } else if (dp <= r2) {
-        this.applyStatusEffect('radiacion', 20);
-        if (this.settings.mode === 'supervivencia') this.health -= 45;
+        this.applyStatusEffect('radiacion', 24);
+        if (this.settings.mode === 'supervivencia') {
+          const prox = Math.max(0, 1 - dp / r2);
+          this.health -= Math.round(28 + prox * 34);
+        }
+      } else {
+        // Outer shockwave (80..100 blocks): direct shockwave damage in Survival!
+        if (this.settings.mode === 'supervivencia') {
+          const prox = Math.max(0, 1 - (dp - r2) / Math.max(1, r3 - r2));
+          this.health -= Math.round(14 + prox * 16);
+        }
       }
-      // Ring 3 shockwave pushback!
+      // Realistic shockwave pushback!
       const pushDir = this.playerPos.clone().sub(center).setY(0.35).normalize();
-      this.knockbackVel.copy(pushDir.multiplyScalar(16 * (1 - dp / (r3 + 2))));
+      this.knockbackVel.copy(pushDir.multiplyScalar(18 * Math.max(0.25, 1 - dp / (r3 + 4))));
     } else if (dp <= r3) {
       this.callbacks.onToast('🛡️ ¡El Refugio cerrado bloqueó la onda expansiva y la radiación!');
     }
 
-    // NPCs in Ring 1 & Ring 2: inside closed shelter = SAFE; outside = some die, others MUTATE!
+    // NPCs within 100 blocks: inside closed shelter = 100% SAFE; exposed units take real shockwave/radiation damage!
     let mutatedCount = 0;
+    let injuredCount = 0;
     for (let i = this.npcs.length - 1; i >= 0; i--) {
       const n = this.npcs[i];
       const d = n.position.distanceTo(center);
@@ -598,9 +602,10 @@ export class KrassmanEngine {
       if (d <= r1) {
         n.hp = 0;
       } else if (d <= r2) {
-        if (Math.random() < 0.45) {
-          n.hp = 0; // dies from radiation blast
-        } else if (n.type !== 'mutante_irradiado') {
+        const roll = Math.random();
+        if (roll < 0.4) {
+          n.hp = 0; // dies from radiation / blast
+        } else if (roll < 0.72 && n.type !== 'mutante_irradiado') {
           // Mutates into Irradiated Mutant!
           const oldPos = n.position.clone();
           this.scene.remove(n.mesh);
@@ -608,13 +613,24 @@ export class KrassmanEngine {
           this.npcs.splice(i, 1);
           this.spawnNpcInternal('mutante_irradiado', oldPos);
           mutatedCount++;
+        } else {
+          n.hp -= 35;
+          this.updateNpcHpBar(n);
+          injuredCount++;
         }
       } else {
-        n.hp -= 20;
+        // Shockwave zone (80..100 blocks): damages some exposed units!
+        if (Math.random() < 0.65) {
+          n.hp -= 25 + Math.random() * 25;
+          this.updateNpcHpBar(n);
+          injuredCount++;
+        }
       }
     }
     if (mutatedCount > 0) {
       this.callbacks.onToast(`☢️ ¡${mutatedCount} persona(s) expuesta(s) mutaron por la radiación!`);
+    } else if (injuredCount > 0) {
+      this.callbacks.onToast(`💨 ¡La onda expansiva alcanzó a ${injuredCount} unidad(es) expuesta(s)!`);
     }
 
     // Animals in blast
@@ -708,13 +724,44 @@ export class KrassmanEngine {
       }
     }
 
-    // 2. Check interactive Furniture (Bed, Silo Launch Console, Crafting Tables!)
+    // 2. Check interactive Furniture (Bed, Shelter Control Console, Silo Launch Console, Crafting Tables!)
     for (const rec of this.furnitureRecords) {
-      const fp = new THREE.Vector3(rec.x, rec.y + 0.7, rec.z);
+      const fp = new THREE.Vector3(rec.x, rec.y + 0.75, rec.z);
       const toF = fp.clone().sub(eye);
-      if (toF.length() < 5.0 && toF.normalize().dot(dir) > 0.88) {
+      if (toF.length() < 5.2 && toF.normalize().dot(dir) > 0.86) {
+        if (rec.type === 'consola_control') {
+          // Find nearest Vault Door and toggle it open/closed!
+          let bestDoor: LiveVaultDoor | null = null;
+          let bestDist = 28;
+          for (const vd of this.vaultDoors) {
+            const d = Math.hypot(vd.record.x - rec.x, vd.record.z - rec.z);
+            if (d < bestDist) {
+              bestDist = d;
+              bestDoor = vd;
+            }
+          }
+          if (bestDoor) {
+            bestDoor.record.open = !bestDoor.record.open;
+            sfx.playVaultDoor();
+            this.callbacks.onToast(
+              bestDoor.record.open
+                ? `🎛️ Consola Refugio ${bestDoor.record.vaultNumber}: Abriendo compuerta blindada...`
+                : `🎛️ Consola Refugio ${bestDoor.record.vaultNumber}: Cerrando y sellando refugio...`
+            );
+          } else {
+            sfx.playButton();
+            this.callbacks.onToast('🎛️ Consola de Refugio: Sin compuerta blindada conectada cerca');
+          }
+          return;
+        }
         if (rec.type === 'cama') {
           if (this.isNight()) {
+            // Strict 1-to-1 bed occupancy: check if an NPC is already sleeping in this bed!
+            const occupied = this.npcs.some((n) => n.bedId === rec.id && n.sleeping);
+            if (occupied) {
+              this.callbacks.onToast('🛏️ Esta cama ya está ocupada por otra persona');
+              return;
+            }
             this.timeOfDay = 0.04; // Sunrise!
             this.daysPlayed++;
             this.health = 100;
@@ -742,9 +789,9 @@ export class KrassmanEngine {
 
     const hit = this.world.raycast(eye, dir, 8.5, false);
 
-    // 3. Toggle wooden Door
-    if (hit && (hit.blockId === BlockId.DoorClosed || hit.blockId === BlockId.DoorOpen)) {
-      this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, hit.blockId === BlockId.DoorClosed ? BlockId.DoorOpen : BlockId.DoorClosed);
+    // 3. Toggle 2-block-tall wooden Door (toggles BOTH bottom & top halves together!)
+    if (hit && this.isDoorBlock(hit.blockId)) {
+      this.toggleDoorAt(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z);
       sfx.playButton();
       return;
     }
@@ -864,7 +911,7 @@ export class KrassmanEngine {
       return;
     }
 
-    // 11. Blocks
+    // 11. Blocks (2-block-tall Doors place both bottom & top halves!)
     if (item.kind === 'block' && item.blockId && hit) {
       const p = hit.placePos;
       if (
@@ -874,12 +921,45 @@ export class KrassmanEngine {
       ) {
         return;
       }
-      this.world.setBlock(p.x, p.y, p.z, item.blockId);
+      if (item.blockId === BlockId.DoorClosed) {
+        if (this.world.getBlock(p.x, p.y + 1, p.z) !== BlockId.Air) {
+          this.callbacks.onToast('🚪 Se necesitan 2 bloques de altura libres para colocar la puerta');
+          return;
+        }
+        this.world.setBlock(p.x, p.y, p.z, BlockId.DoorClosed, true, false);
+        this.world.setBlock(p.x, p.y + 1, p.z, BlockId.DoorClosedTop, true, true);
+      } else {
+        this.world.setBlock(p.x, p.y, p.z, item.blockId);
+      }
       sfx.playBuild();
       if (this.settings.mode === 'supervivencia') {
         this.consumeEquippedOne();
       }
     }
+  }
+
+  private isDoorBlock(b: BlockId): boolean {
+    return (
+      b === BlockId.DoorClosed ||
+      b === BlockId.DoorOpen ||
+      b === BlockId.DoorClosedTop ||
+      b === BlockId.DoorOpenTop
+    );
+  }
+
+  private toggleDoorAt(x: number, y: number, z: number, forceOpen?: boolean) {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const iz = Math.floor(z);
+    const b = this.world.getBlock(ix, iy, iz);
+    if (!this.isDoorBlock(b)) return;
+    const isTop = b === BlockId.DoorClosedTop || b === BlockId.DoorOpenTop;
+    const baseY = isTop ? iy - 1 : iy;
+    const curBot = this.world.getBlock(ix, baseY, iz);
+    const currentlyOpen = curBot === BlockId.DoorOpen || b === BlockId.DoorOpenTop;
+    const nextOpen = forceOpen !== undefined ? forceOpen : !currentlyOpen;
+    this.world.setBlock(ix, baseY, iz, nextOpen ? BlockId.DoorOpen : BlockId.DoorClosed, true, false);
+    this.world.setBlock(ix, baseY + 1, iz, nextOpen ? BlockId.DoorOpenTop : BlockId.DoorClosedTop, true, true);
   }
 
   private useToolItem(
@@ -1136,6 +1216,21 @@ export class KrassmanEngine {
       return;
     }
 
+    if (this.isDoorBlock(b)) {
+      const isTop = b === BlockId.DoorClosedTop || b === BlockId.DoorOpenTop;
+      const baseY = isTop ? hit.blockPos.y - 1 : hit.blockPos.y;
+      this.world.setBlock(hit.blockPos.x, baseY, hit.blockPos.z, BlockId.Air, true, false);
+      this.world.setBlock(hit.blockPos.x, baseY + 1, hit.blockPos.z, BlockId.Air, true, true);
+      sfx.playBreak();
+      if (this.settings.mode === 'supervivencia') {
+        this.giveItem(
+          { kind: 'block', id: String(BlockId.DoorClosed), name: BLOCK_CATALOG[BlockId.DoorClosed].name, icon: '🚪', blockId: BlockId.DoorClosed },
+          1
+        );
+      }
+      return;
+    }
+
     this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, BlockId.Air);
     sfx.playBreak();
 
@@ -1250,7 +1345,7 @@ export class KrassmanEngine {
   }
 
   private spawnNpcInternal(type: NpcId, pos: THREE.Vector3, id?: string, overrideShotgun?: ShotgunId) {
-    if (this.npcs.length >= 34) return;
+    // Unlimited units (NO MAX_NPCS / MAX_UNITS cap!) — mobile FPS maintained via distance LOD!
     const built = createUprightHumanNpc(type, overrideShotgun);
     built.mesh.position.set(pos.x, pos.y, pos.z);
     built.mesh.rotation.set(0, 0, 0); // STRICTLY UPRIGHT (+Y)!
@@ -1267,12 +1362,14 @@ export class KrassmanEngine {
       hp: built.meta.maxHp,
       maxHp: built.meta.maxHp,
       sleeping: false,
+      bedId: undefined,
+      aiTickAccum: Math.random() * 0.25,
       attackCooldown: 0.5,
     });
   }
 
   private spawnAnimalInternal(type: AnimalId, pos: THREE.Vector3, id?: string) {
-    if (this.animals.length >= 28) return;
+    // Unlimited animals too
     const meta = ANIMAL_CATALOG[type];
     const { group, legs } = createAnimalMesh(type);
     group.position.set(pos.x, pos.y, pos.z);
@@ -1349,6 +1446,8 @@ export class KrassmanEngine {
         this.playerShotCooldown = Math.max(0, this.playerShotCooldown - dt);
         this.updateAtmosphere(dt);
         this.world.updateAround(this.playerPos.x, this.playerPos.z, this.settings.renderDistance, 2);
+        this.world.updateLiquidFlow(dt, 16);
+        this.world.updateNuclearWaves(dt, 2);
 
         this.cropTickTimer += dt;
         if (this.cropTickTimer >= 2.0) {
@@ -1694,26 +1793,67 @@ export class KrassmanEngine {
   }
 
   /**
-   * Smart Human AI:
+   * Smart Human AI (2.1.0):
    * - ALWAYS 100% upright (+Y: rotation.x = 0, rotation.z = 0)
-   * - Enters/exits buildings by opening wooden doors
-   * - At night: ALL humans (including enemies!) seek beds to sleep (`💤`)
-   * - Daytime: Militares attack Artilleros/Saqueadores/Mutants with Shotguns; enemies attack player & allies!
+   * - Max jump height = strictly 1 block! Must use 2-block-tall doors to enter/exit walled structures
+   * - At night: strict 1-to-1 bed occupancy! Surplus units stay awake when all beds are taken
+   * - Unlimited units with smart distance LOD throttling (distant units tick at lower frequency, never deleted)
    */
   private updateNpcs(dt: number) {
     const night = this.isNight();
+    const px = this.playerPos.x;
+    const pz = this.playerPos.z;
+
+    // Collect currently claimed beds for strict 1-to-1 night occupancy
+    const occupiedBeds = new Set<string>();
+    const validBedIds = new Set<string>();
+    for (const f of this.furnitureRecords) {
+      if (f.type === 'cama') validBedIds.add(f.id);
+    }
+
+    if (night) {
+      for (const n of this.npcs) {
+        if (n.hp > 0 && n.bedId && validBedIds.has(n.bedId) && !occupiedBeds.has(n.bedId)) {
+          occupiedBeds.add(n.bedId);
+        } else if (n.bedId && (!validBedIds.has(n.bedId) || occupiedBeds.has(n.bedId))) {
+          n.bedId = undefined;
+          n.sleeping = false;
+        }
+      }
+    }
 
     for (let i = this.npcs.length - 1; i >= 0; i--) {
       const n = this.npcs[i];
       if (n.hp <= 0) {
+        if (n.bedId) occupiedBeds.delete(n.bedId);
         this.scene.remove(n.mesh);
         disposeObject3D(n.mesh);
         this.npcs.splice(i, 1);
         continue;
       }
 
-      n.attackCooldown = Math.max(0, n.attackCooldown - dt);
-      n.recoilTimer = Math.max(0, n.recoilTimer - dt);
+      // Smart Distance LOD for unlimited units on Android:
+      // Near (<=42m): full 60Hz; Mid (42..85m): ~4Hz; Far (>85m): ~1.5Hz
+      const distSq = (n.position.x - px) ** 2 + (n.position.z - pz) ** 2;
+      let stepDt = dt;
+      if (distSq > 85 * 85) {
+        n.aiTickAccum += dt;
+        if (n.aiTickAccum < 0.65) continue;
+        stepDt = Math.min(0.25, n.aiTickAccum);
+        n.aiTickAccum = 0;
+        n.hpBarBg.visible = false;
+        n.hpBarFill.visible = false;
+      } else if (distSq > 42 * 42) {
+        n.aiTickAccum += dt;
+        if (n.aiTickAccum < 0.25) continue;
+        stepDt = Math.min(0.18, n.aiTickAccum);
+        n.aiTickAccum = 0;
+      } else {
+        n.aiTickAccum = 0;
+      }
+
+      n.attackCooldown = Math.max(0, n.attackCooldown - stepDt);
+      n.recoilTimer = Math.max(0, n.recoilTimer - stepDt);
 
       // Keep HP bar facing camera horizontally
       if (n.hpBarBg.visible) {
@@ -1721,12 +1861,24 @@ export class KrassmanEngine {
         n.hpBarFill.lookAt(this.camera.position);
       }
 
-      // 1. Nighttime Bed Seeking & Sleeping (ALL units: villagers, military, AND enemies!)
+      // 1. Nighttime Strict 1-to-1 Bed Seeking & Sleeping (ALL units: villagers, military, AND enemies!)
       if (night && n.meta.faction !== 'mutante') {
-        const nearBed = this.findNearestBed(n.position, 24);
-        if (nearBed) {
-          const dBed = Math.hypot(nearBed.x - n.position.x, nearBed.z - n.position.z);
-          if (dBed < 1.35) {
+        let myBed: PlacedFurnitureRecord | null = null;
+        if (n.bedId) {
+          myBed = this.furnitureRecords.find((f) => f.id === n.bedId && f.type === 'cama') || null;
+        }
+        if (!myBed) {
+          const freeBed = this.findNearestAvailableBed(n.position, 28, occupiedBeds);
+          if (freeBed) {
+            n.bedId = freeBed.id;
+            occupiedBeds.add(freeBed.id);
+            myBed = freeBed;
+          }
+        }
+
+        if (myBed) {
+          const dBed = Math.hypot(myBed.x - n.position.x, myBed.z - n.position.z);
+          if (dBed < 1.35 && Math.abs(myBed.y - n.position.y) <= 1.5) {
             n.sleeping = true;
             n.sleepBadge.visible = true;
             this.resetLimbPose(n);
@@ -1735,23 +1887,21 @@ export class KrassmanEngine {
           } else {
             n.sleeping = false;
             n.sleepBadge.visible = false;
-            this.walkUprightNpcToward(n, new THREE.Vector3(nearBed.x, nearBed.y, nearBed.z), 2.3, dt);
+            this.walkUprightNpcToward(n, new THREE.Vector3(myBed.x, myBed.y, myBed.z), 2.35, stepDt);
             continue;
           }
         } else {
-          // Rest quietly at night if no bed within 24m
-          n.sleeping = true;
-          n.sleepBadge.visible = true;
-          this.resetLimbPose(n);
-          n.mesh.rotation.set(0, n.yaw, 0);
-          continue;
+          // No free bed left in the village -> stay awake! (NEVER stack 2 units on 1 bed)
+          n.sleeping = false;
+          n.sleepBadge.visible = false;
         }
       } else {
         n.sleeping = false;
+        n.bedId = undefined;
         n.sleepBadge.visible = false;
       }
 
-      // 2. Daytime Faction Combat with Shotguns!
+      // 2. Faction Combat with Shotguns! (Active during day, or if awake at night)
       if (n.meta.faction === 'militar') {
         const target = this.npcs.find(
           (o) => (o.meta.faction === 'enemigo' || o.meta.faction === 'mutante') && o.hp > 0 && o.position.distanceTo(n.position) < 22
@@ -1760,13 +1910,12 @@ export class KrassmanEngine {
           this.engageWithShotgun(n, target.position, () => {
             target.hp -= n.shotgun ? SHOTGUN_CATALOG[n.shotgun].damage * 0.65 : 22;
             this.updateNpcHpBar(target);
-          }, dt);
+          }, stepDt);
           continue;
         }
       }
 
       if ((n.meta.faction === 'enemigo' || n.meta.faction === 'mutante') && this.settings.difficulty !== 'pacifico') {
-        // Check nearest allied military/villager or player
         const allyTarget = this.npcs.find(
           (o) => (o.meta.faction === 'militar' || o.meta.faction === 'aldeano') && o.hp > 0 && o.position.distanceTo(n.position) < 18
         );
@@ -1776,7 +1925,7 @@ export class KrassmanEngine {
           this.engageWithShotgun(n, allyTarget.position, () => {
             allyTarget.hp -= 18;
             this.updateNpcHpBar(allyTarget);
-          }, dt);
+          }, stepDt);
           continue;
         } else if (distPlayer < 17 && !this.isInsideSealedShelter(this.playerPos)) {
           this.engageWithShotgun(n, this.playerPos, () => {
@@ -1784,27 +1933,26 @@ export class KrassmanEngine {
               this.health -= n.meta.faction === 'mutante' ? 10 : 12;
               if (n.meta.faction === 'mutante') this.applyStatusEffect('radiacion', 4);
             }
-          }, dt);
+          }, stepDt);
           continue;
         }
       }
 
-      // 3. Peaceful Exploration (entering/exiting buildings & shelters)
-      n.waitTimer -= dt;
+      // 3. Peaceful Exploration (entering/exiting buildings & shelters through 2-block doors)
+      n.waitTimer -= stepDt;
       const distGoal = Math.hypot(n.targetPos.x - n.position.x, n.targetPos.z - n.position.z);
       if (distGoal < 0.75 || n.waitTimer <= 0) {
         n.waitTimer = 3.5 + Math.random() * 4;
-        // Occasionally pick a doorway/bed inside a building to visit!
         const visitBed = Math.random() < 0.28 ? this.findNearestBed(n.position, 18) : null;
         if (visitBed) {
           n.targetPos.set(visitBed.x, visitBed.y, visitBed.z);
         } else {
           const rx = n.position.x + (Math.random() - 0.5) * 12;
           const rz = n.position.z + (Math.random() - 0.5) * 12;
-          n.targetPos.set(rx, this.world.getSurfaceY(rx, rz), rz);
+          n.targetPos.set(rx, n.position.y, rz);
         }
       } else {
-        this.walkUprightNpcToward(n, n.targetPos, n.meta.faction === 'aldeano' ? 1.85 : 2.35, dt);
+        this.walkUprightNpcToward(n, n.targetPos, n.meta.faction === 'aldeano' ? 1.85 : 2.35, stepDt);
       }
     }
   }
@@ -1849,6 +1997,21 @@ export class KrassmanEngine {
     return best;
   }
 
+  private findNearestAvailableBed(
+    pos: THREE.Vector3,
+    maxDist: number,
+    occupied: Set<string>
+  ): PlacedFurnitureRecord | null {
+    let best: PlacedFurnitureRecord | null = null;
+    let bestD = maxDist;
+    for (const f of this.furnitureRecords) {
+      if (f.type !== 'cama' || occupied.has(f.id)) continue;
+      const d = Math.hypot(f.x - pos.x, f.z - pos.z);
+      if (d < bestD) { bestD = d; best = f; }
+    }
+    return best;
+  }
+
   private resetLimbPose(n: LiveNpc) {
     n.leftLeg.rotation.x = 0;
     n.rightLeg.rotation.x = 0;
@@ -1856,6 +2019,11 @@ export class KrassmanEngine {
     n.rightArm.rotation.x = n.shotgun ? -0.55 : 0;
   }
 
+  /**
+   * Grounded NPC movement with STRICT 1-BLOCK MAX JUMP LIMIT & 2-Block Door Navigation:
+   * - Units can NEVER jump walls/structures > 1 block high; they must enter/exit via 2-block doors!
+   * - Automatically opens closed 2-block doors and walks smoothly down shelter stairs.
+   */
   private walkUprightNpcToward(n: LiveNpc, goal: THREE.Vector3, speed: number, dt: number) {
     const dx = goal.x - n.position.x;
     const dz = goal.z - n.position.z;
@@ -1864,25 +2032,61 @@ export class KrassmanEngine {
       this.resetLimbPose(n);
       return;
     }
-    const nx = n.position.x + (dx / len) * speed * dt;
-    const nz = n.position.z + (dz / len) * speed * dt;
 
-    // Smart doorway interaction: open closed wooden doors automatically when walking into them!
-    const aheadBlock = this.world.getBlock(nx, n.position.y, nz);
-    if (aheadBlock === BlockId.DoorClosed) {
-      this.world.setBlock(nx, n.position.y, nz, BlockId.DoorOpen);
+    const stepX = (dx / len) * speed * dt;
+    const stepZ = (dz / len) * speed * dt;
+    const nx = n.position.x + stepX;
+    const nz = n.position.z + stepZ;
+    const curY = Math.round(n.position.y);
+
+    // Smart 2-block doorway interaction: open closed 2-block wooden doors automatically!
+    const aheadFoot = this.world.getBlock(nx, curY, nz);
+    const aheadHead = this.world.getBlock(nx, curY + 1, nz);
+    if (aheadFoot === BlockId.DoorClosed || aheadFoot === BlockId.DoorClosedTop) {
+      this.toggleDoorAt(nx, curY, nz, true);
+    } else if (aheadHead === BlockId.DoorClosed || aheadHead === BlockId.DoorClosedTop) {
+      this.toggleDoorAt(nx, curY + 1, nz, true);
     }
 
-    const sy = this.world.getSurfaceY(nx, nz);
-    if (this.world.isLiquid(nx, sy - 1, nz) || Math.abs(sy - n.position.y) > 2.1) {
-      n.waitTimer = 0;
+    // Check if next cell is passable at current Y (2-block headroom), OR step down, OR step UP AT MOST 1 BLOCK!
+    let nextY: number | null = null;
+    const canWalkFlat = !this.world.isSolid(nx, curY, nz) && !this.world.isSolid(nx, curY + 1, nz);
+
+    if (canWalkFlat) {
+      // Find solid ground at curY - 1, or step down 1-2 blocks (stairs/slopes)
+      if (this.world.isSolid(nx, curY - 1, nz)) {
+        nextY = curY;
+      } else if (this.world.isSolid(nx, curY - 2, nz)) {
+        nextY = curY - 1;
+      } else if (this.world.isSolid(nx, curY - 3, nz)) {
+        nextY = curY - 2;
+      }
+    } else {
+      // STRICT 1-BLOCK MAX JUMP: only allow stepping up +1 if both (curY+1) and (curY+2) are clear!
+      if (
+        this.world.isSolid(nx, curY, nz) &&
+        !this.world.isSolid(nx, curY + 1, nz) &&
+        !this.world.isSolid(nx, curY + 2, nz)
+      ) {
+        nextY = curY + 1;
+      }
+    }
+
+    if (nextY === null || this.world.isLiquid(nx, nextY - 1, nz) || this.world.isLiquid(nx, nextY, nz)) {
+      // Blocked by a 2+ block wall/structure! Look for a nearby 2-block doorway to steer toward instead.
+      const doorGoal = this.findNearbyDoorway(n.position, curY, 7);
+      if (doorGoal && doorGoal.distanceTo(n.position) > 0.6) {
+        n.targetPos.copy(doorGoal);
+      } else {
+        n.waitTimer = 0;
+      }
       this.resetLimbPose(n);
       return;
     }
 
-    n.position.set(nx, sy, nz);
+    n.position.set(nx, nextY, nz);
     n.yaw = Math.atan2(dx, dz);
-    n.mesh.position.set(nx, sy, nz);
+    n.mesh.position.set(nx, nextY, nz);
     // STRICTLY UPRIGHT (+Y): ONLY rotate around Y!
     n.mesh.rotation.set(0, n.yaw, 0);
 
@@ -1893,6 +2097,26 @@ export class KrassmanEngine {
     n.rightLeg.rotation.x = -swing;
     n.leftArm.rotation.x = -swing * 0.65;
     n.rightArm.rotation.x = n.shotgun ? -0.55 + swing * 0.15 : swing * 0.65;
+  }
+
+  private findNearbyDoorway(pos: THREE.Vector3, y: number, radius: number): THREE.Vector3 | null {
+    const cx = Math.floor(pos.x);
+    const cz = Math.floor(pos.z);
+    let best: THREE.Vector3 | null = null;
+    let bestD = radius + 1;
+    for (let dx = -radius; dx <= radius; dx++) {
+      for (let dz = -radius; dz <= radius; dz++) {
+        const b = this.world.getBlock(cx + dx, y, cz + dz);
+        if (b === BlockId.DoorClosed || b === BlockId.DoorOpen) {
+          const d = Math.hypot(dx, dz);
+          if (d < bestD) {
+            bestD = d;
+            best = new THREE.Vector3(cx + dx + 0.5, y, cz + dz + 0.5);
+          }
+        }
+      }
+    }
+    return best;
   }
 
   private updateAnimals(dt: number) {
@@ -1950,9 +2174,12 @@ export class KrassmanEngine {
     }
 
     const crouchOffset = this.input.down && !this.flying && !this.inLiquid ? -0.32 : 0;
+    const shakeAmt = this.nukes.cameraShake * 0.28;
+    const shakeX = shakeAmt > 0.002 ? (Math.random() - 0.5) * shakeAmt : 0;
+    const shakeY = shakeAmt > 0.002 ? (Math.random() - 0.5) * shakeAmt : 0;
     this.camera.position.set(
-      this.playerPos.x,
-      this.playerPos.y + 1.55 + crouchOffset + this.bobOffset,
+      this.playerPos.x + shakeX,
+      this.playerPos.y + 1.55 + crouchOffset + this.bobOffset + shakeY,
       this.playerPos.z
     );
     this.camera.rotation.order = 'YXZ';

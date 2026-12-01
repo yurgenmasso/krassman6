@@ -28,13 +28,16 @@ const DESIGNER_PALETTE = [
   '#8b5cf6', '#ec4899', '#92400e', '#fde68a',
 ];
 
+const DESIGNER_GRID = 34;
+const DESIGNER_CELL_PX = 8; // 34 * 8 = 272px canvas
+
 export class InventoryModal {
   private overlay: HTMLDivElement;
   private activeTab: InventoryTab = 'basicos';
   private showDesigner = false;
 
-  // UNTOUCHED 16x16 Block Creator state (capacity expanded to MAX_CUSTOM_BLOCKS = 20!)
-  private pixels: string[] = Array(256).fill('#38bdf8');
+  // 34x34 Block Creator state (same UI, tools & MAX_CUSTOM_BLOCKS = 20!)
+  private pixels: string[] = Array(DESIGNER_GRID * DESIGNER_GRID).fill('#38bdf8');
   private selectedColor = '#ef4444';
   private tool: 'pencil' | 'eraser' | 'fill' = 'pencil';
   private blockName = 'Mi Bloque 1';
@@ -231,7 +234,7 @@ export class InventoryModal {
             ).join('')}
           </div>
         </div>
-        <div class="text-[11px] font-black mb-1">🧱 BLOQUES MODERNOS 32×32</div>
+        <div class="text-[11px] font-black mb-1">🧱 BLOQUES MODERNOS 34×34</div>
         ${this.blockGrid(BASIC_BLOCKS)}
       `;
     }
@@ -439,18 +442,18 @@ export class InventoryModal {
       `;
     }
 
-    // UNTOUCHED Creador de Bloques 16x16 (capacity = MAX_CUSTOM_BLOCKS = 20!)
+    // Creador de Bloques 34x34 (capacity = MAX_CUSTOM_BLOCKS = 20!)
     return `
       <div class="space-y-3">
         <div class="flex items-center justify-between text-xs font-black">
           <span>Bloques creados: ${this.engine.customBlocks.length} / ${MAX_CUSTOM_BLOCKS}</span>
         </div>
         <button id="btn-open-designer" class="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm border-2 border-[#2b1d12] shadow">
-          🎨 Creador de Bloques (Lienzo 16×16 • Máx ${MAX_CUSTOM_BLOCKS})
+          🎨 Creador de Bloques (Lienzo 34×34 • Máx ${MAX_CUSTOM_BLOCKS})
         </button>
         ${
           this.engine.customBlocks.length === 0
-            ? `<div class="text-xs font-bold text-center text-[#4a3420] py-6">Dibuja hasta ${MAX_CUSTOM_BLOCKS} bloques propios en 16×16 y constrúyelos en 3D.</div>`
+            ? `<div class="text-xs font-bold text-center text-[#4a3420] py-6">Dibuja hasta ${MAX_CUSTOM_BLOCKS} bloques propios en 34×34 y constrúyelos en 3D.</div>`
             : `<div class="grid grid-cols-4 sm:grid-cols-5 gap-2">
                 ${this.engine.customBlocks
                   .map(
@@ -561,18 +564,19 @@ export class InventoryModal {
   }
 
   /**
-   * UNTOUCHED 16x16 Block Creator UI & Logic
+   * 34x34 Block Creator UI & Logic (same interface, tools & 20-block capacity)
    */
   private renderBlockDesigner() {
+    const canvasSize = DESIGNER_GRID * DESIGNER_CELL_PX;
     this.overlay.innerHTML = `
       <div class="inv-panel w-full max-w-2xl max-h-[94vh] flex flex-col p-3 overflow-y-auto">
         <div class="flex items-center justify-between pb-2 border-b-2 border-[#8a734a]">
-          <span class="font-black text-sm sm:text-base">🎨 CREADOR DE BLOQUES 3D (16×16 • ${this.engine.customBlocks.length}/${MAX_CUSTOM_BLOCKS})</span>
+          <span class="font-black text-sm sm:text-base">🎨 CREADOR DE BLOQUES 3D (34×34 • ${this.engine.customBlocks.length}/${MAX_CUSTOM_BLOCKS})</span>
           <button id="des-back" class="inv-slot px-3 py-1 font-black text-xs">← Volver</button>
         </div>
 
         <div class="flex flex-col sm:flex-row gap-3 pt-3 items-center sm:items-start justify-center">
-          <canvas id="des-canvas" width="256" height="256" class="border-4 border-[#2b1d12] bg-white touch-none cursor-crosshair shrink-0" style="width:240px;height:240px;image-rendering:pixelated"></canvas>
+          <canvas id="des-canvas" width="${canvasSize}" height="${canvasSize}" class="border-4 border-[#2b1d12] bg-white touch-none cursor-crosshair shrink-0" style="width:240px;height:240px;image-rendering:pixelated"></canvas>
 
           <div class="flex-1 flex flex-col gap-2.5 w-full">
             <input id="des-name" type="text" maxlength="18" value="${this.blockName}" class="w-full px-2.5 py-1.5 bg-[#f5ebd6] border-2 border-[#5c4028] font-bold text-xs text-[#2b1d12]" placeholder="Nombre de tu bloque..." />
@@ -604,20 +608,21 @@ export class InventoryModal {
     const ctx = canvas.getContext('2d')!;
 
     const redraw = () => {
-      for (let i = 0; i < 256; i++) {
-        ctx.fillStyle = this.pixels[i];
-        ctx.fillRect((i % 16) * 16, Math.floor(i / 16) * 16, 16, 16);
+      const total = DESIGNER_GRID * DESIGNER_GRID;
+      for (let i = 0; i < total; i++) {
+        ctx.fillStyle = this.pixels[i] || '#38bdf8';
+        ctx.fillRect((i % DESIGNER_GRID) * DESIGNER_CELL_PX, Math.floor(i / DESIGNER_GRID) * DESIGNER_CELL_PX, DESIGNER_CELL_PX, DESIGNER_CELL_PX);
       }
-      ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+      ctx.strokeStyle = 'rgba(0,0,0,0.1)';
       ctx.lineWidth = 1;
-      for (let g = 0; g <= 16; g++) {
+      for (let g = 0; g <= DESIGNER_GRID; g++) {
         ctx.beginPath();
-        ctx.moveTo(g * 16, 0);
-        ctx.lineTo(g * 16, 256);
+        ctx.moveTo(g * DESIGNER_CELL_PX, 0);
+        ctx.lineTo(g * DESIGNER_CELL_PX, canvasSize);
         ctx.stroke();
         ctx.beginPath();
-        ctx.moveTo(0, g * 16);
-        ctx.lineTo(256, g * 16);
+        ctx.moveTo(0, g * DESIGNER_CELL_PX);
+        ctx.lineTo(canvasSize, g * DESIGNER_CELL_PX);
         ctx.stroke();
       }
     };
@@ -625,10 +630,10 @@ export class InventoryModal {
 
     const applyAt = (clientX: number, clientY: number) => {
       const rect = canvas.getBoundingClientRect();
-      const px = Math.floor(((clientX - rect.left) / rect.width) * 16);
-      const py = Math.floor(((clientY - rect.top) / rect.height) * 16);
-      if (px < 0 || px >= 16 || py < 0 || py >= 16) return;
-      const idx = py * 16 + px;
+      const px = Math.floor(((clientX - rect.left) / rect.width) * DESIGNER_GRID);
+      const py = Math.floor(((clientY - rect.top) / rect.height) * DESIGNER_GRID);
+      if (px < 0 || px >= DESIGNER_GRID || py < 0 || py >= DESIGNER_GRID) return;
+      const idx = py * DESIGNER_GRID + px;
       const paintCol = this.tool === 'eraser' ? '#ffffff' : this.selectedColor;
       if (this.tool === 'fill') {
         const target = this.pixels[idx];
@@ -636,8 +641,8 @@ export class InventoryModal {
         const stack = [[px, py]];
         while (stack.length) {
           const [cx, cy] = stack.pop()!;
-          const ci = cy * 16 + cx;
-          if (cx < 0 || cx >= 16 || cy < 0 || cy >= 16 || this.pixels[ci] !== target) continue;
+          const ci = cy * DESIGNER_GRID + cx;
+          if (cx < 0 || cx >= DESIGNER_GRID || cy < 0 || cy >= DESIGNER_GRID || this.pixels[ci] !== target) continue;
           this.pixels[ci] = paintCol;
           stack.push([cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]);
         }

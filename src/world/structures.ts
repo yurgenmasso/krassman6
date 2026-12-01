@@ -177,7 +177,7 @@ export function stampStructure(
     fillBox(-3, 4, -3, 3, 4, 3, BlockId.Brick);
     fillBox(-2, 5, -2, 2, 5, 2, BlockId.Brick);
     setBlock(bx, by, bz + 3, BlockId.DoorClosed);
-    setBlock(bx, by + 1, bz + 3, BlockId.Air);
+    setBlock(bx, by + 1, bz + 3, BlockId.DoorClosedTop);
     setBlock(bx - 2, by + 1, bz + 3, BlockId.Glass);
     setBlock(bx + 2, by + 1, bz + 3, BlockId.Glass);
     setBlock(bx, by + 3, bz, BlockId.TorchBlock);
@@ -212,7 +212,7 @@ export function stampStructure(
       setBlock(bx, by + fy + 3, bz, BlockId.TorchBlock);
     }
     setBlock(bx, by, bz + rz, BlockId.DoorClosed);
-    setBlock(bx, by + 1, bz + rz, BlockId.Air);
+    setBlock(bx, by + 1, bz + rz, BlockId.DoorClosedTop);
     res.furnitureToAdd.push(
       { type: 'cama', x: bx - 2, y: by, z: bz - 1.5, rotY: 0 },
       { type: 'sofa', x: bx + 1.5, y: by, z: bz - 1.5, rotY: 0 },
@@ -232,7 +232,8 @@ export function stampStructure(
       setBlock(bx - 5, by, bz + z, BlockId.Fence);
       setBlock(bx + 5, by, bz + z, BlockId.Fence);
     }
-    setBlock(bx, by, bz + 5, BlockId.DoorOpen); // gate
+    setBlock(bx, by, bz + 5, BlockId.DoorOpen); // 2-block gate
+    setBlock(bx, by + 1, bz + 5, BlockId.DoorOpenTop);
 
     // Crop garden side (x = 1..4)
     for (let z = -3; z <= 3; z++) {
@@ -292,74 +293,100 @@ export function stampStructure(
   }
 
   if (id === 'puerta_refugio') {
-    fillBox(-2, -1, 0, 2, 4, 0, BlockId.VaultWall);
+    fillBox(-3, -1, 0, 3, 4, 0, BlockId.VaultWall);
     fillBox(-1, 0, 0, 1, 2, 0, BlockId.Air);
     res.vaultDoorsToAdd.push({ vaultNumber: vaultNum, x: bx + 0.5, y: by, z: bz + 0.5, rotY: 0 });
+    res.furnitureToAdd.push(
+      { type: 'consola_control', x: bx - 2.3, y: by, z: bz + 1.8, rotY: 0 },
+      { type: 'consola_control', x: bx - 2.3, y: by, z: bz - 1.2, rotY: Math.PI }
+    );
     return res;
   }
 
   if (id === 'refugio_subterraneo') {
-    // Large Underground Fallout-Style Numbered Shelter!
-    // Surface Entry Vestibule + Descending Stairwell + Underground Connected Rooms (Iron & Lead!)
+    // Fallout-Style Underground Shelter (2.1.0):
+    // 1. ONLY the Armored Vault Door & flush rock/iron portal appear at surface level (z = 9)
+    // 2. Outside & Inside yellow/gray Control Consoles operate the door (immune to blasts)
+    // 3. Real walkable descending stairwell right behind the surface door down to the underground complex!
     const ugY = Math.max(3, by - 6);
-    const dy = ugY - by; // negative offset (e.g. -6)
+    const dy = ugY - by; // e.g. -6
 
-    // Surface Entry Headhouse + Stairs going down from z+8 to z+3
-    fillBox(-3, -1, 3, 3, 3, 9, BlockId.VaultWall);
-    fillBox(-2, 0, 4, 2, 2, 8, BlockId.Air);
-    // Open surface doorway at z+9
-    fillBox(-1, 0, 9, 1, 2, 9, BlockId.Air);
-    setBlock(bx, by + 2, bz + 6, BlockId.TorchBlock);
+    // Flush surface portal wall embedded cleanly into the terrain (NO floating headhouse box!)
+    fillBox(-3, -1, 8, 3, 4, 9, BlockId.VaultWall);
+    // Clean 3x3 doorway opening for the surface Vault Door at z = 9
+    fillBox(-1, 0, 8, 1, 2, 9, BlockId.Air);
+    // Ground apron outside the entrance so the outside console sits flush on solid floor
+    fillBox(-3, -1, 10, 3, -1, 11, BlockId.VaultFloor);
+    // Surface Vault Door embedded flush in the portal wall at z = 9.5
+    res.vaultDoorsToAdd.push({ vaultNumber: vaultNum, x: bx + 0.5, y: by, z: bz + 9.5, rotY: 0 });
 
-    // Carve stairway shaft down to underground floor
-    for (let s = 0; s < -dy; s++) {
+    // Small shielded vestibule right behind the surface door (z = 7..8) for the INSIDE console & door slide clearance
+    fillBox(-3, -1, 6, 4, 3, 8, BlockId.VaultWall);
+    fillBox(-2, 0, 7, 3, 2, 8, BlockId.Air);
+    fillBox(-2, -1, 7, 3, -1, 8, BlockId.VaultFloor);
+    setBlock(bx, by + 3, bz + 7, BlockId.TorchBlock);
+
+    // Descending Underground Stairwell (1-block walkable steps going down from z = 6 to z = 6 + dy + 1)
+    const steps = -dy;
+    for (let s = 0; s < steps; s++) {
       const sy = -s;
-      const sz = 8 - s;
-      fillBox(-2, sy - 1, sz - 1, 2, sy + 3, sz + 1, BlockId.VaultWall);
+      const sz = 6 - s;
+      // Armored shaft casing
+      fillBox(-2, sy - 2, sz - 1, 2, sy + 3, sz + 1, BlockId.VaultWall);
+      // 3-block headroom for smooth walking by player & units
       fillBox(-1, sy, sz, 1, sy + 2, sz, BlockId.Air);
+      // Walkable stair step right beneath
       fillBox(-1, sy - 1, sz, 1, sy - 1, sz, BlockId.Stairs);
     }
+    const stairEndZ = 6 - steps; // e.g. 0 when dy = -6
 
-    // Main Underground Vault Complex (z: -10 .. +3, x: -8 .. +8)
-    fillBox(-8, dy - 1, -10, 8, dy + 4, 3, BlockId.VaultWall);
-    fillBox(-8, dy - 1, -10, 8, dy - 1, 3, BlockId.VaultFloor);
+    // Main Underground Vault Complex (z: stairEndZ - 11 .. stairEndZ + 1, x: -8 .. +8)
+    const zMax = stairEndZ + 1;
+    const zMin = stairEndZ - 11;
+    fillBox(-8, dy - 1, zMin, 8, dy + 4, zMax, BlockId.VaultWall);
+    fillBox(-8, dy - 1, zMin, 8, dy - 1, zMax, BlockId.VaultFloor);
 
-    // Central Reception Hall (x: -3..3, z: -4..2)
-    fillBox(-3, dy, -4, 3, dy + 3, 2, BlockId.Air);
-    // Vault Door Portal at z = 3
-    fillBox(-1, dy, 3, 1, dy + 2, 3, BlockId.Air);
-    res.vaultDoorsToAdd.push({ vaultNumber: vaultNum, x: bx + 0.5, y: by + dy, z: bz + 3.2, rotY: 0 });
+    // Open connection between bottom of stairwell and Central Reception Hall
+    fillBox(-1, dy, stairEndZ, 1, dy + 2, stairEndZ + 1, BlockId.Air);
 
-    // West Wing: Dormitory with Beds (x: -7..-4, z: -4..1)
-    fillBox(-7, dy, -4, -4, dy + 3, 1, BlockId.Air);
-    fillBox(-4, dy, -2, -4, dy + 2, -1, BlockId.Air); // doorway
+    // Central Reception Hall
+    fillBox(-3, dy, zMax - 6, 3, dy + 3, zMax - 1, BlockId.Air);
 
-    // East Wing: Control Room with Illuminated Consoles (x: 4..7, z: -4..1)
-    fillBox(4, dy, -4, 7, dy + 3, 1, BlockId.Air);
-    fillBox(4, dy, -2, 4, dy + 2, -1, BlockId.Air); // doorway
+    // West Wing: Dormitory with Beds
+    fillBox(-7, dy, zMax - 6, -4, dy + 3, zMax - 1, BlockId.Air);
+    fillBox(-4, dy, zMax - 4, -4, dy + 2, zMax - 3, BlockId.Air); // doorway
 
-    // North Wing: Generator Reactor Room (x: -3..3, z: -9..-5)
-    fillBox(-3, dy, -9, 3, dy + 3, -5, BlockId.Air);
-    fillBox(-1, dy, -5, 1, dy + 2, -5, BlockId.Air); // corridor doorway
-    setBlock(bx, by + dy, bz - 7, BlockId.LeadBlock);
-    setBlock(bx, by + dy + 1, bz - 7, BlockId.TorchBlock);
-    setBlock(bx, by + dy + 2, bz - 7, BlockId.IronBlock);
+    // East Wing: Control Room with Illuminated Consoles
+    fillBox(4, dy, zMax - 6, 7, dy + 3, zMax - 1, BlockId.Air);
+    fillBox(4, dy, zMax - 4, 4, dy + 2, zMax - 3, BlockId.Air); // doorway
+
+    // North Wing: Generator Reactor Room
+    fillBox(-3, dy, zMin + 1, 3, dy + 3, zMax - 7, BlockId.Air);
+    fillBox(-1, dy, zMax - 7, 1, dy + 2, zMax - 7, BlockId.Air); // corridor doorway
+    setBlock(bx, by + dy, bz + zMin + 3, BlockId.LeadBlock);
+    setBlock(bx, by + dy + 1, bz + zMin + 3, BlockId.TorchBlock);
+    setBlock(bx, by + dy + 2, bz + zMin + 3, BlockId.IronBlock);
 
     // Vault Ceiling Lights
-    setBlock(bx, by + dy + 3, bz - 1, BlockId.TorchBlock);
-    setBlock(bx - 6, by + dy + 3, bz - 1, BlockId.TorchBlock);
-    setBlock(bx + 6, by + dy + 3, bz - 1, BlockId.TorchBlock);
+    setBlock(bx, by + dy + 3, bz + zMax - 3, BlockId.TorchBlock);
+    setBlock(bx - 6, by + dy + 3, bz + zMax - 3, BlockId.TorchBlock);
+    setBlock(bx + 6, by + dy + 3, bz + zMax - 3, BlockId.TorchBlock);
 
     res.furnitureToAdd.push(
-      { type: 'cama', x: bx - 6.2, y: by + dy, z: bz - 3, rotY: 0 },
-      { type: 'cama', x: bx - 6.2, y: by + dy, z: bz + 0, rotY: Math.PI },
-      { type: 'consola_control', x: bx + 6, y: by + dy, z: bz - 3, rotY: 0 },
-      { type: 'consola_videojuegos', x: bx + 6, y: by + dy, z: bz + 0.2, rotY: Math.PI },
-      { type: 'cofre', x: bx - 2.2, y: by + dy, z: bz - 8.2, rotY: 0 }
+      // OUTSIDE Vault Control Console (flush on apron next to surface door)
+      { type: 'consola_control', x: bx - 2.4, y: by, z: bz + 10.6, rotY: 0 },
+      // INSIDE Vault Control Console (right behind the surface door)
+      { type: 'consola_control', x: bx - 1.9, y: by, z: bz + 7.6, rotY: Math.PI },
+      // Underground rooms furniture
+      { type: 'cama', x: bx - 6.2, y: by + dy, z: bz + zMax - 5, rotY: 0 },
+      { type: 'cama', x: bx - 6.2, y: by + dy, z: bz + zMax - 2, rotY: Math.PI },
+      { type: 'consola_control', x: bx + 6, y: by + dy, z: bz + zMax - 5, rotY: 0 },
+      { type: 'consola_videojuegos', x: bx + 6, y: by + dy, z: bz + zMax - 2, rotY: Math.PI },
+      { type: 'cofre', x: bx - 2.2, y: by + dy, z: bz + zMin + 2, rotY: 0 }
     );
     res.npcsToAdd.push(
-      { type: 'militar_moderno', x: bx + 2, y: by, z: bz + 10.5 },
-      { type: 'aldeano_ciudadano', x: bx, y: by + dy, z: bz - 1 }
+      { type: 'militar_moderno', x: bx + 2.2, y: by, z: bz + 11.2 },
+      { type: 'aldeano_ciudadano', x: bx, y: by + dy, z: bz + zMax - 3 }
     );
     return res;
   }

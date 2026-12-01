@@ -115,6 +115,8 @@ export interface LiveNpc {
   hp: number;
   maxHp: number;
   sleeping: boolean;
+  bedId?: string;
+  aiTickAccum: number;
   attackCooldown: number;
 }
 
@@ -209,7 +211,7 @@ function createSleepSprite(): THREE.Sprite {
 export function createUprightHumanNpc(
   type: NpcId,
   overrideShotgun?: ShotgunId
-): Omit<LiveNpc, 'id' | 'position' | 'targetPos' | 'yaw' | 'walkPhase' | 'recoilTimer' | 'waitTimer' | 'hp' | 'maxHp' | 'sleeping' | 'attackCooldown'> {
+): Omit<LiveNpc, 'id' | 'position' | 'targetPos' | 'yaw' | 'walkPhase' | 'recoilTimer' | 'waitTimer' | 'hp' | 'maxHp' | 'sleeping' | 'bedId' | 'aiTickAccum' | 'attackCooldown'> {
   const meta = NPC_CATALOG[type];
   const root = new THREE.Group();
   root.rotation.set(0, 0, 0);

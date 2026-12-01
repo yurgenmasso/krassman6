@@ -100,10 +100,60 @@ export function createFurnitureMesh(type: FurnitureId): THREE.Group {
       break;
     }
     case 'consola_control': {
-      g.add(box(1.5, 0.85, 0.8, 0x334155, 0, 0.425, 0));
-      g.add(box(1.5, 0.75, 0.38, 0x475569, 0, 1.22, -0.2));
-      g.add(box(0.55, 0.45, 0.08, 0x22c55e, -0.36, 1.26, 0.02));
-      g.add(box(0.55, 0.45, 0.08, 0x38bdf8, 0.36, 1.26, 0.02));
+      // Faithful Vault Control Console:
+      // - Gray metallic H-shaped legs
+      // - Yellow upper housing
+      // - Large square red button on the left
+      // - Small colorful indicator lights/buttons matrix in the center
+      // - Rectangular black screen on the right
+      // - Colored cables (red, blue, green) hanging underneath to the floor/structure
+      const legCol = 0x64748b;
+      const footCol = 0x475569;
+      // Left & Right H-shaped legs (vertical posts + horizontal crossbar + base feet)
+      g.add(box(0.11, 0.82, 0.11, legCol, -0.56, 0.41, -0.18));
+      g.add(box(0.11, 0.82, 0.11, legCol, -0.56, 0.41, 0.18));
+      g.add(box(0.11, 0.1, 0.46, footCol, -0.56, 0.36, 0));
+      g.add(box(0.14, 0.06, 0.54, footCol, -0.56, 0.03, 0));
+
+      g.add(box(0.11, 0.82, 0.11, legCol, 0.56, 0.41, -0.18));
+      g.add(box(0.11, 0.82, 0.11, legCol, 0.56, 0.41, 0.18));
+      g.add(box(0.11, 0.1, 0.46, footCol, 0.56, 0.36, 0));
+      g.add(box(0.14, 0.06, 0.54, footCol, 0.56, 0.03, 0));
+
+      // Central H-frame horizontal tie bar
+      g.add(box(1.12, 0.1, 0.1, footCol, 0, 0.36, 0));
+
+      // Yellow upper console housing
+      g.add(box(1.42, 0.56, 0.62, 0xeab308, 0, 1.06, 0));
+      g.add(box(1.46, 0.08, 0.66, 0xfacc15, 0, 1.36, 0)); // crisp yellow top rim
+      g.add(box(1.3, 0.42, 0.06, 0x334155, 0, 1.06, 0.3)); // recessed dark control faceplate
+
+      // Large square RED button on the LEFT
+      g.add(box(0.32, 0.32, 0.08, 0x7f1d1d, -0.44, 1.06, 0.33));
+      g.add(box(0.26, 0.26, 0.1, 0xef4444, -0.44, 1.06, 0.36));
+
+      // Small colorful buttons/lights matrix in the CENTER (3x2 grid)
+      const matColors = [0x22c55e, 0xfacc15, 0x38bdf8, 0xef4444, 0xf97316, 0xa855f7];
+      for (let r = 0; r < 2; r++) {
+        for (let c = 0; c < 3; c++) {
+          g.add(box(0.08, 0.08, 0.07, matColors[r * 3 + c], -0.1 + c * 0.11, 1.13 - r * 0.13, 0.34));
+        }
+      }
+
+      // Rectangular BLACK screen on the RIGHT
+      g.add(box(0.42, 0.32, 0.06, 0x1e293b, 0.41, 1.06, 0.32));
+      g.add(box(0.36, 0.26, 0.07, 0x09090b, 0.41, 1.06, 0.33));
+      g.add(box(0.24, 0.025, 0.075, 0x22c55e, 0.41, 1.08, 0.335));
+
+      // Colored cables (RED, BLUE, GREEN) exiting underneath down to the floor/structure
+      g.add(box(0.055, 0.78, 0.055, 0xef4444, -0.18, 0.39, -0.06));
+      g.add(box(0.055, 0.055, 0.26, 0xef4444, -0.18, 0.03, -0.17));
+
+      g.add(box(0.055, 0.78, 0.055, 0x3b82f6, 0.0, 0.39, -0.02));
+      g.add(box(0.055, 0.055, 0.28, 0x3b82f6, 0.0, 0.03, -0.14));
+
+      g.add(box(0.055, 0.78, 0.055, 0x22c55e, 0.18, 0.39, -0.06));
+      g.add(box(0.055, 0.055, 0.26, 0x22c55e, 0.18, 0.03, -0.17));
       break;
     }
     case 'consola_silo': {

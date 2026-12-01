@@ -78,6 +78,57 @@ export interface VoxelHit {
   blockId: BlockId;
 }
 
+interface LiquidFlowTask {
+  x: number;
+  y: number;
+  z: number;
+  blockId: BlockId;
+  level: number;
+  delay: number;
+}
+
+interface PendingNuclearWave {
+  cx: number;
+  cy: number;
+  cz: number;
+  r1: number;
+  r2: number;
+  r3: number;
+  currentRadius: number;
+  expandSpeed: number;
+  chunkQueue: Array<{ cx: number; cz: number; dist: number }>;
+}
+
+const LIQUID_PROPS: Partial<Record<BlockId, { maxSpread: number; tickDelay: number }>> = {
+  [BlockId.Water]: { maxSpread: 7, tickDelay: 0.14 },
+  [BlockId.Gasoline]: { maxSpread: 7, tickDelay: 0.14 },
+  [BlockId.AppleJuice]: { maxSpread: 6, tickDelay: 0.16 },
+  [BlockId.MilkLiquid]: { maxSpread: 5, tickDelay: 0.22 },
+  [BlockId.PoisonLiquid]: { maxSpread: 5, tickDelay: 0.22 },
+  [BlockId.RadioactiveLiquid]: { maxSpread: 5, tickDelay: 0.24 },
+  [BlockId.Oil]: { maxSpread: 4, tickDelay: 0.36 },
+  [BlockId.Lava]: { maxSpread: 4, tickDelay: 0.38 },
+};
+
+const BUILDING_DESTRUCTIBLE_BLOCKS = new Set<BlockId>([
+  BlockId.Planks,
+  BlockId.Brick,
+  BlockId.Cobble,
+  BlockId.CityCyan,
+  BlockId.CityTerracotta,
+  BlockId.CityWhite,
+  BlockId.Wood,
+  BlockId.PineWood,
+  BlockId.PalmWood,
+  BlockId.Stairs,
+  BlockId.TorchBlock,
+  BlockId.Fence,
+  BlockId.DoorClosed,
+  BlockId.DoorClosedTop,
+  BlockId.DoorOpen,
+  BlockId.DoorOpenTop,
+]);
+
 export class InfiniteVoxelWorld {
   public readonly group = new THREE.Group();
   public seed = 2002026;
@@ -85,6 +136,15 @@ export class InfiniteVoxelWorld {
   private spawnedStructureChunks = new Set<string>();
   public readonly modifiedBlocks = new Map<string, BlockId>();
   public readonly plantedCrops = new Map<string, { x: number; y: number; z: number; timer: number }>();
+
+  // Natural liquid flow simulation (tick queue + per-cell height level)
+  private liquidLevels = new Map<string, number>();
+  private liquidQueue: LiquidFlowTask[] = [];
+  private liquidQueuedKeys = new Set<string>();
+
+  // Progressive chunk-batched nuclear wave effects (80/100 block radius, zero frame freeze!)
+  private activeNuclearWaves: PendingNuclearWave[] = [];
+  private nuclearHistory: Array<{ cx: number; cy: number; cz: number; r1: number; r2: number; r3: number }> = [];
 
   constructor(
     private opaqueMaterial: THREE.MeshBasicMaterial,
@@ -111,6 +171,11 @@ export class InfiniteVoxelWorld {
     this.spawnedStructureChunks.clear();
     this.modifiedBlocks.clear();
     this.plantedCrops.clear();
+    this.liquidLevels.clear();
+    this.liquidQueue = [];
+    this.liquidQueuedKeys.clear();
+    this.activeNuclearWaves = [];
+    this.nuclearHistory = [];
     if (newSeed !== undefined) this.seed = newSeed;
   }
 
@@ -238,6 +303,19 @@ export class InfiniteVoxelWorld {
       this.plantedCrops.delete(key);
     }
 
+    // Trigger natural liquid flow when a liquid is placed or a neighbor block is cleared!
+    if (record) {
+      if (BLOCK_CATALOG[id]?.liquid) {
+        if (!this.liquidLevels.has(key)) this.liquidLevels.set(key, 0);
+        this.enqueueLiquidFlow(ix, iy, iz, id, this.liquidLevels.get(key) ?? 0);
+      } else {
+        this.liquidLevels.delete(key);
+        if (id === BlockId.Air) {
+          this.wakeAdjacentLiquids(ix, iy, iz);
+        }
+      }
+    }
+
     const cx = Math.floor(ix / CHUNK_SIZE);
     const cz = Math.floor(iz / CHUNK_SIZE);
     const ch = this.chunks.get(this.chunkKey(cx, cz));
@@ -292,11 +370,14 @@ export class InfiniteVoxelWorld {
     if (ch) ch.dirty = true;
   }
 
-  public flushDirtyChunks() {
+  public flushDirtyChunks(maxCount = Infinity) {
+    let rebuilt = 0;
     for (const ch of this.chunks.values()) {
       if (ch.dirty) {
         this.buildChunkMesh(ch);
         ch.dirty = false;
+        rebuilt++;
+        if (rebuilt >= maxCount) break;
       }
     }
   }
@@ -409,6 +490,14 @@ export class InfiniteVoxelWorld {
           const mod = this.modifiedBlocks.get(`${wx},${y},${wz}`);
           if (mod !== undefined) ch.blocks[this.localIdx(lx, y, lz)] = mod;
         }
+      }
+    }
+
+    // Apply any historical nuclear blast effects to newly streamed chunks within 100 blocks
+    for (const nh of this.nuclearHistory) {
+      const dist = Math.hypot(wx0 + 8 - nh.cx, wz0 + 8 - nh.cz);
+      if (dist <= nh.r3 + CHUNK_SIZE) {
+        this.applyNuclearToChunk(ch, nh.cx, nh.cy, nh.cz, nh.r1, nh.r2, nh.r3);
       }
     }
 
@@ -610,62 +699,296 @@ export class InfiniteVoxelWorld {
     return false;
   }
 
+  private enqueueLiquidFlow(x: number, y: number, z: number, blockId: BlockId, level: number) {
+    const props = LIQUID_PROPS[blockId];
+    if (!props) return;
+    if (this.liquidQueue.length > 600) return; // mobile safety cap
+    const key = `${x},${y},${z}`;
+    if (this.liquidQueuedKeys.has(key)) return;
+    this.liquidQueuedKeys.add(key);
+    this.liquidQueue.push({ x, y, z, blockId, level, delay: props.tickDelay });
+  }
+
+  private wakeAdjacentLiquids(x: number, y: number, z: number) {
+    const dirs = [
+      [0, 1, 0],
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+    ];
+    for (const [dx, dy, dz] of dirs) {
+      const nx = x + dx;
+      const ny = y + dy;
+      const nz = z + dz;
+      const nb = this.getBlock(nx, ny, nz);
+      if (BLOCK_CATALOG[nb]?.liquid) {
+        const nKey = `${nx},${ny},${nz}`;
+        const lv = this.liquidLevels.get(nKey) ?? 0;
+        this.enqueueLiquidFlow(nx, ny, nz, nb, lv);
+      }
+    }
+  }
+
   /**
-   * 3-Ring Nuclear Physics:
-   * - Ring 1 (r <= r1): Deep central crater (Vault Iron/Lead blocks survive!)
-   * - Ring 2 (r1 < r <= r2): Radiation zone -> strips ALL tree leaves + yellows grass!
-   * - Ring 3 (r2 < r <= r3): Outer shockwave -> shatters glass & light superficial damage (~10% outer blocks); Vault blocks immune!
+   * Tick-queued natural liquid flow simulation (gravity + viscosity-based horizontal spread).
+   * Processes a bounded number of updates per frame for 60 FPS on Android.
    */
-  public applyNuclear3Rings(cx: number, cy: number, cz: number, r1: number, r2: number, r3: number) {
-    const minX = Math.floor(cx - r3);
-    const maxX = Math.ceil(cx + r3);
-    const minY = Math.max(1, Math.floor(cy - r1 * 0.85));
-    const maxY = Math.min(WORLD_Y - 1, Math.ceil(cy + r3 * 0.7));
-    const minZ = Math.floor(cz - r3);
-    const maxZ = Math.ceil(cz + r3);
+  public updateLiquidFlow(dt: number, maxUpdatesPerFrame = 16) {
+    if (this.liquidQueue.length === 0) return;
+    let processed = 0;
+    let changed = false;
 
-    for (let x = minX; x <= maxX; x++) {
-      for (let z = minZ; z <= maxZ; z++) {
-        const horizDist = Math.hypot(x - cx, z - cz);
-        if (horizDist > r3) continue;
+    for (let i = 0; i < this.liquidQueue.length && processed < maxUpdatesPerFrame; ) {
+      const task = this.liquidQueue[i];
+      task.delay -= dt;
+      if (task.delay > 0) {
+        i++;
+        continue;
+      }
 
-        for (let y = minY; y <= maxY; y++) {
-          const b = this.getBlock(x, y, z);
-          if (b === BlockId.Air || b === BlockId.Water) continue;
-          const meta = BLOCK_CATALOG[b];
-          if (meta?.blocksShockwave) continue; // Fallout Iron/Lead Vault blocks block blast!
+      // Pop task
+      this.liquidQueue.splice(i, 1);
+      this.liquidQueuedKeys.delete(`${task.x},${task.y},${task.z}`);
+      processed++;
 
-          const dist3D = Math.hypot(x - cx, (y - cy) * 1.15, z - cz);
+      const cur = this.getBlock(task.x, task.y, task.z);
+      if (cur !== task.blockId) continue;
 
-          if (dist3D <= r1) {
-            // Ring 1: Total crater destruction
-            this.setBlock(x, y, z, BlockId.Air, true, false);
-          } else if (horizDist <= r2) {
-            // Ring 2: Strip all leaves & turn grass yellow!
-            if (meta?.isLeaf || meta?.isCrop || b === BlockId.FlowerRed) {
-              this.setBlock(x, y, z, BlockId.Air, true, false);
-            } else if (b === BlockId.Grass) {
-              this.setBlock(x, y, z, BlockId.IrradiatedGrass, true, false);
-            } else if (b === BlockId.Glass) {
-              this.setBlock(x, y, z, BlockId.Air, true, false);
-            }
-          } else if (horizDist <= r3) {
-            // Ring 3: Shockwave -> shatters windows & light superficial damage only
-            if (b === BlockId.Glass) {
-              this.setBlock(x, y, z, BlockId.Air, true, false);
-            } else if (meta?.isLeaf && hash3D(x, y, z, 99) > 0.65) {
-              this.setBlock(x, y, z, BlockId.Air, true, false);
-            } else if (y > WATER_LEVEL + 2 && this.getBlock(x, y + 1, z) === BlockId.Air && hash3D(x, y, z, 41) > 0.91) {
-              // Minor superficial chipping on exposed building tops/edges without erasing buildings
-              if (b !== BlockId.Dirt && b !== BlockId.Grass && b !== BlockId.Stone && b !== BlockId.Sand) {
-                this.setBlock(x, y, z, BlockId.Air, true, false);
-              }
-            }
+      const props = LIQUID_PROPS[task.blockId];
+      if (!props) continue;
+
+      // 1. Flow straight down by gravity if Air/Flower below!
+      const belowY = task.y - 1;
+      if (belowY >= 1) {
+        const below = this.getBlock(task.x, belowY, task.z);
+        if (below === BlockId.Air || below === BlockId.FlowerRed) {
+          const bKey = `${task.x},${belowY},${task.z}`;
+          this.liquidLevels.set(bKey, 1);
+          this.setBlock(task.x, belowY, task.z, task.blockId, true, false);
+          this.enqueueLiquidFlow(task.x, belowY, task.z, task.blockId, 1);
+          changed = true;
+          continue; // gravity takes priority over horizontal spread
+        }
+        if (below === task.blockId) {
+          // Falling stream continues downward; don't over-spread in midair
+          continue;
+        }
+      }
+
+      // 2. Spread horizontally over solid ground with decreasing height level (4..7 blocks by viscosity)
+      const nextLevel = task.level + 1;
+      if (nextLevel > props.maxSpread) continue;
+
+      const horiz = [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ];
+      for (const [dx, dz] of horiz) {
+        const nx = task.x + dx;
+        const nz = task.z + dz;
+        const nb = this.getBlock(nx, task.y, nz);
+        const nKey = `${nx},${task.y},${nz}`;
+        if (nb === BlockId.Air || nb === BlockId.FlowerRed) {
+          this.liquidLevels.set(nKey, nextLevel);
+          this.setBlock(nx, task.y, nz, task.blockId, true, false);
+          this.enqueueLiquidFlow(nx, task.y, nz, task.blockId, nextLevel);
+          // Radioactive liquid subtly yellows grass directly beneath
+          if (task.blockId === BlockId.RadioactiveLiquid && this.getBlock(nx, task.y - 1, nz) === BlockId.Grass) {
+            this.setBlock(nx, task.y - 1, nz, BlockId.IrradiatedGrass, true, false);
+          }
+          changed = true;
+        } else if (nb === task.blockId) {
+          const existingLv = this.liquidLevels.get(nKey) ?? 0;
+          if (existingLv > nextLevel) {
+            this.liquidLevels.set(nKey, nextLevel);
+            this.enqueueLiquidFlow(nx, task.y, nz, task.blockId, nextLevel);
+            changed = true;
           }
         }
       }
     }
-    this.flushDirtyChunks();
+
+    if (changed) {
+      this.flushDirtyChunks(3);
+    }
+  }
+
+  /**
+   * 3-Ring Nuclear Physics (2.1.0 — 80-block Radiation, 100-block Shockwave, Progressive Chunk Batches):
+   * - Immediately carves the central crater (r1)
+   * - Queues all chunks within r3 (100 blocks) sorted by distance to process 1-2 chunks/frame
+   *   in sync with the expanding dust cloud — NEVER freezes mobile/browser!
+   */
+  public applyNuclear3Rings(cx: number, cy: number, cz: number, r1: number, r2: number, r3: number) {
+    // 1. Immediate inner crater (fast: ~13x13x10 blocks)
+    const cMinX = Math.floor(cx - r1);
+    const cMaxX = Math.ceil(cx + r1);
+    const cMinY = Math.max(1, Math.floor(cy - r1 * 0.85));
+    const cMaxY = Math.min(WORLD_Y - 1, Math.ceil(cy + r1 * 0.9));
+    const cMinZ = Math.floor(cz - r1);
+    const cMaxZ = Math.ceil(cz + r1);
+    for (let x = cMinX; x <= cMaxX; x++) {
+      for (let z = cMinZ; z <= cMaxZ; z++) {
+        for (let y = cMinY; y <= cMaxY; y++) {
+          const b = this.getBlock(x, y, z);
+          if (b === BlockId.Air || b === BlockId.Water || BLOCK_CATALOG[b]?.blocksShockwave) continue;
+          const dist3D = Math.hypot(x - cx, (y - cy) * 1.15, z - cz);
+          if (dist3D <= r1) {
+            this.setBlock(x, y, z, BlockId.Air, true, false);
+          }
+        }
+      }
+    }
+    this.flushDirtyChunks(4);
+
+    // 2. Record history so any chunks loaded later within 100 blocks also show radiation/damage
+    this.nuclearHistory.push({ cx, cy, cz, r1, r2, r3 });
+    if (this.nuclearHistory.length > 6) this.nuclearHistory.shift();
+
+    // 3. Build distance-sorted chunk queue for progressive per-frame shockwave/radiation updates
+    const minCx = Math.floor((cx - r3) / CHUNK_SIZE);
+    const maxCx = Math.floor((cx + r3) / CHUNK_SIZE);
+    const minCz = Math.floor((cz - r3) / CHUNK_SIZE);
+    const maxCz = Math.floor((cz + r3) / CHUNK_SIZE);
+    const chunkQueue: Array<{ cx: number; cz: number; dist: number }> = [];
+
+    for (let chX = minCx; chX <= maxCx; chX++) {
+      for (let chZ = minCz; chZ <= maxCz; chZ++) {
+        const key = this.chunkKey(chX, chZ);
+        if (!this.chunks.has(key)) continue;
+        const dist = Math.hypot(chX * CHUNK_SIZE + 8 - cx, chZ * CHUNK_SIZE + 8 - cz);
+        if (dist <= r3 + CHUNK_SIZE) {
+          chunkQueue.push({ cx: chX, cz: chZ, dist });
+        }
+      }
+    }
+    chunkQueue.sort((a, b) => a.dist - b.dist);
+
+    this.activeNuclearWaves.push({
+      cx,
+      cy,
+      cz,
+      r1,
+      r2,
+      r3,
+      currentRadius: r1 + 6,
+      expandSpeed: 24, // sweeps 100 blocks in ~4 seconds alongside the expanding dust front
+      chunkQueue,
+    });
+  }
+
+  /**
+   * Processes 1-2 chunks per frame for active nuclear shockwaves/radiation waves.
+   */
+  public updateNuclearWaves(dt: number, maxChunksPerFrame = 2) {
+    if (this.activeNuclearWaves.length === 0) return;
+    let processedChunks = 0;
+
+    for (let i = this.activeNuclearWaves.length - 1; i >= 0; i--) {
+      const wave = this.activeNuclearWaves[i];
+      wave.currentRadius = Math.min(wave.r3 + CHUNK_SIZE, wave.currentRadius + wave.expandSpeed * dt);
+
+      while (
+        wave.chunkQueue.length > 0 &&
+        processedChunks < maxChunksPerFrame &&
+        wave.chunkQueue[0].dist <= wave.currentRadius
+      ) {
+        const item = wave.chunkQueue.shift()!;
+        const ch = this.chunks.get(this.chunkKey(item.cx, item.cz));
+        if (ch) {
+          this.applyNuclearToChunk(ch, wave.cx, wave.cy, wave.cz, wave.r1, wave.r2, wave.r3);
+          this.buildChunkMesh(ch);
+          ch.dirty = false;
+          processedChunks++;
+        }
+      }
+
+      if (wave.chunkQueue.length === 0) {
+        this.activeNuclearWaves.splice(i, 1);
+      }
+    }
+  }
+
+  private applyNuclearToChunk(
+    ch: ChunkData,
+    cx: number,
+    cy: number,
+    cz: number,
+    r1: number,
+    r2: number,
+    r3: number
+  ) {
+    const wx0 = ch.cx * CHUNK_SIZE;
+    const wz0 = ch.cz * CHUNK_SIZE;
+    let modified = false;
+
+    for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+      const wx = wx0 + lx;
+      for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+        const wz = wz0 + lz;
+        const horizDist = Math.hypot(wx - cx, wz - cz);
+        if (horizDist > r3) continue;
+
+        const proximity = Math.max(0, 1 - horizDist / r3); // 1 near blast, 0 at 100 blocks
+
+        for (let y = 1; y < WORLD_Y; y++) {
+          const idx = this.localIdx(lx, y, lz);
+          const b = ch.blocks[idx] as BlockId;
+          if (b === BlockId.Air || b === BlockId.Water) continue;
+          const meta = BLOCK_CATALOG[b];
+          if (meta?.blocksShockwave) continue; // Fallout Iron/Lead Vault blocks are 100% immune!
+
+          const dist3D = Math.hypot(wx - cx, (y - cy) * 1.15, wz - cz);
+
+          if (dist3D <= r1) {
+            ch.blocks[idx] = BlockId.Air;
+            this.modifiedBlocks.set(`${wx},${y},${wz}`, BlockId.Air);
+            modified = true;
+            continue;
+          }
+
+          // Ring 2 (<= 80 blocks): ALL tree leaves stripped + ALL grass turns yellowish!
+          if (horizDist <= r2) {
+            if (meta?.isLeaf || meta?.isCrop || b === BlockId.FlowerRed) {
+              ch.blocks[idx] = BlockId.Air;
+              this.modifiedBlocks.set(`${wx},${y},${wz}`, BlockId.Air);
+              modified = true;
+              continue;
+            }
+            if (b === BlockId.Grass) {
+              ch.blocks[idx] = BlockId.IrradiatedGrass;
+              this.modifiedBlocks.set(`${wx},${y},${wz}`, BlockId.IrradiatedGrass);
+              modified = true;
+              continue;
+            }
+          }
+
+          // Ring 3 (<= 100 blocks): 3x STRONGER shockwave destruction on buildings, walls & windows!
+          if (b === BlockId.Glass) {
+            ch.blocks[idx] = BlockId.Air;
+            this.modifiedBlocks.set(`${wx},${y},${wz}`, BlockId.Air);
+            modified = true;
+          } else if (BUILDING_DESTRUCTIBLE_BLOCKS.has(b)) {
+            // 3x stronger structural damage (32%..62% depending on proximity to epicenter)
+            const destroyChance = 0.28 + proximity * 0.36;
+            if (hash3D(wx, y, wz, 41) < destroyChance) {
+              ch.blocks[idx] = BlockId.Air;
+              this.modifiedBlocks.set(`${wx},${y},${wz}`, BlockId.Air);
+              modified = true;
+            }
+          } else if (horizDist > r2 && meta?.isLeaf && hash3D(wx, y, wz, 99) > 0.45) {
+            ch.blocks[idx] = BlockId.Air;
+            this.modifiedBlocks.set(`${wx},${y},${wz}`, BlockId.Air);
+            modified = true;
+          }
+        }
+      }
+    }
+
+    if (modified) ch.dirty = true;
   }
 
   public carveSimpleCrater(cx: number, cy: number, cz: number, radius: number) {
@@ -799,7 +1122,11 @@ export class InfiniteVoxelWorld {
             const vBot = 1 - (tRow + 1) * dv + eps;
 
             const baseVert = pos.length / 3;
-            const yOffset = meta?.liquid && face.faceType === 'top' ? -0.08 : 0;
+            let yOffset = 0;
+            if (meta?.liquid) {
+              const lv = this.liquidLevels.get(`${wx},${y},${wz}`) ?? 0;
+              yOffset = -Math.min(0.82, 0.08 + lv * 0.11);
+            }
 
             for (const [vx, vy, vz, cu, cv] of face.corners) {
               pos.push(wx + vx, y + vy + (vy === 1 ? yOffset : 0), wz + vz);

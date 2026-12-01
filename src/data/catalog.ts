@@ -163,6 +163,8 @@ export const BLOCK_CATALOG: Record<BlockId, BlockMeta> = {
   [BlockId.Custom18]: { id: BlockId.Custom18, name: 'Mi Bloque 18', color: '#94a3b8' },
   [BlockId.Custom19]: { id: BlockId.Custom19, name: 'Mi Bloque 19', color: '#fde047' },
   [BlockId.Custom20]: { id: BlockId.Custom20, name: 'Mi Bloque 20', color: '#4ade80' },
+  [BlockId.DoorClosedTop]: { id: BlockId.DoorClosedTop, name: 'Puerta (Superior)', color: '#92400e' },
+  [BlockId.DoorOpenTop]: { id: BlockId.DoorOpenTop, name: 'Puerta Abierta (Superior)', color: '#b45309', transparent: true, walkThrough: true },
 };
 
 export const BASIC_BLOCKS: BlockId[] = [

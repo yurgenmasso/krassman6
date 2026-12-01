@@ -81,7 +81,7 @@ export enum BlockId {
   // Explosives
   TNT = 71,
   NukeBomb = 72,
-  // 20 Custom Kid-Drawn 16x16 Blocks (73..92)
+  // 20 Custom Kid-Drawn 34x34 Blocks (73..92)
   Custom1 = 73,
   Custom2 = 74,
   Custom3 = 75,
@@ -102,6 +102,9 @@ export enum BlockId {
   Custom18 = 90,
   Custom19 = 91,
   Custom20 = 92,
+  // 2-Block-Tall Door Upper Halves (93..94)
+  DoorClosedTop = 93,
+  DoorOpenTop = 94,
 }
 
 export type ShotgunId =
@@ -262,7 +265,8 @@ export interface CustomBlockDef {
   slot: number; // 0..19
   blockId: BlockId;
   name: string;
-  pixels: string[]; // 256 hex colors (16x16 untouched UI!)
+  pixels: string[]; // 1156 hex colors (34x34), legacy 256 (16x16) auto-supported
+  gridSize?: number; // 34 (default) or 16 (legacy)
 }
 
 export interface PlacedFurnitureRecord {
@@ -317,7 +321,7 @@ export interface GameSettings {
 }
 
 export interface SaveData200 {
-  version: '2.0.0';
+  version: '2.0.0' | '2.1.0';
   timestamp: number;
   seed: number;
   settings: GameSettings;
