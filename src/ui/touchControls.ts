@@ -110,7 +110,7 @@ export function bindTouchAndKeyboardControls(
     }
     engine.input.up = keys.has('Space');
     engine.input.down = keys.has('ShiftLeft') || keys.has('KeyC');
-    engine.input.sprint = keys.has('ControlLeft') || keys.has('KeyR');
+    engine.input.sprint = keys.has('ControlLeft') || keys.has('KeyF');
     engine.input.nitro = keys.has('ShiftRight') || keys.has('KeyN');
   };
 
@@ -120,6 +120,7 @@ export function bindTouchAndKeyboardControls(
     keys.add(e.code);
     if (e.code === 'KeyE') engine.performUseOrPlace();
     if (e.code === 'KeyQ') engine.performBreak();
+    if (e.code === 'KeyR' && !e.repeat) engine.rotatePlacement();
     if (e.code === 'KeyV') engine.toggleVehicleMount();
     if (e.code.startsWith('Digit')) {
       const n = Number(e.code.replace('Digit', '')) - 1;

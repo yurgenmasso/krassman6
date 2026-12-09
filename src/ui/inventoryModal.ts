@@ -5,6 +5,7 @@ import {
   BASIC_BLOCKS,
   BLOCK_CATALOG,
   BUCKET_ITEMS,
+  CONCRETE_BLOCKS,
   CROP_SEEDS,
   FOOD_ITEMS,
   MINERAL_BLOCKS,
@@ -234,7 +235,9 @@ export class InventoryModal {
             ).join('')}
           </div>
         </div>
-        <div class="text-[11px] font-black mb-1">🧱 BLOQUES MODERNOS 34×34</div>
+        <div class="text-[11px] font-black mb-1">🎨 HORMIGÓN DE COLORES (16)</div>
+        <div class="mb-2.5">${this.blockGrid(CONCRETE_BLOCKS)}</div>
+        <div class="text-[11px] font-black mb-1">🧱 BLOQUES REALISTAS 34×34</div>
         ${this.blockGrid(BASIC_BLOCKS)}
       `;
     }

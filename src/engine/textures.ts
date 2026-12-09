@@ -8,7 +8,7 @@ import { BlockId, CustomBlockDef } from '../types';
  * windows + vertical black handle), and 20 Custom Block slots (native 34x34, legacy 16x16 compatible).
  */
 export const ATLAS_COLS = 10;
-export const ATLAS_ROWS = 10;
+export const ATLAS_ROWS = 12;
 export const TILE_SIZE = 34;
 
 export enum TileIndex {
@@ -92,6 +92,23 @@ export enum TileIndex {
   DoorOpenTop = 71,
   // 20 Custom Kid-Drawn Slots (80..99)
   Custom1 = 80,
+  // 16 Colored Concrete Blocks (100..115)
+  ConcreteYellow = 100,
+  ConcretePurple = 101,
+  ConcreteRed = 102,
+  ConcreteOrange = 103,
+  ConcreteWhite = 104,
+  ConcreteBlack = 105,
+  ConcreteGray = 106,
+  ConcreteLightGray = 107,
+  ConcreteBlue = 108,
+  ConcreteLightBlue = 109,
+  ConcreteCyan = 110,
+  ConcreteGreen = 111,
+  ConcreteLime = 112,
+  ConcretePink = 113,
+  ConcreteMagenta = 114,
+  ConcreteBrown = 115,
 }
 
 function seededRand(seed: number) {
@@ -119,8 +136,14 @@ function drawTile(
   painter(px, rand);
 }
 
+function hashTile(x: number, y: number, seed: number): number {
+  let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) * 1274126177;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
 /**
- * Modern soft-shaded block with 2x2 micro-relief clusters and crisp bevel borders.
+ * Realistic Minecraft-inspired voxel block with clustered mineral micro-grain & clean bevels.
  */
 function drawModernBlock(
   ctx: CanvasRenderingContext2D,
@@ -137,13 +160,55 @@ function drawModernBlock(
           px(x, y, bevelLight);
         } else if (bevelDark && (x === N - 1 || y === N - 1)) {
           px(x, y, bevelDark);
-        } else if (bevelLight && (x === 1 || y === 1) && rand() > 0.45) {
+        } else if (bevelLight && (x === 1 || y === 1) && rand() > 0.55) {
           px(x, y, bevelLight);
         } else {
-          // Smooth cluster shading for modern HD voxel contrast
-          const wave = Math.sin(x * 0.32) * Math.cos(y * 0.32);
-          const pick = Math.floor(((rand() * 0.72 + (wave + 1) * 0.14) % 1) * tones.length);
+          // Layered 2x2 macro cluster + 1x1 micro-grain for crisp realistic Minecraft texture depth
+          const macro = hashTile(x >> 1, y >> 1, idx * 31 + 7);
+          const strata = Math.sin(x * 0.25 + y * 0.45) * 0.12 + 0.12;
+          const micro = rand() * 0.38;
+          const v = Math.max(0, Math.min(0.999, macro * 0.52 + micro + strata * 0.45));
+          const pick = Math.floor(v * tones.length);
           px(x, y, tones[Math.max(0, Math.min(tones.length - 1, pick))]);
+        }
+      }
+    }
+  });
+}
+
+/**
+ * Realistic Minecraft-style matte colored concrete with fine mineral aggregate & troweled sheen.
+ */
+function drawConcrete34(
+  ctx: CanvasRenderingContext2D,
+  idx: number,
+  base: string,
+  light: string,
+  mid: string,
+  dark: string,
+  speck: string
+) {
+  const palette = [dark, base, base, mid, light];
+  drawTile(ctx, idx, (px, rand) => {
+    const N = TILE_SIZE;
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        if (x === 0 || y === 0) {
+          px(x, y, rand() > 0.3 ? light : base);
+          continue;
+        }
+        if (x === N - 1 || y === N - 1) {
+          px(x, y, rand() > 0.3 ? dark : mid);
+          continue;
+        }
+        const r = rand();
+        if (r > 0.965) {
+          px(x, y, speck);
+        } else {
+          const cluster = hashTile(x >> 1, y >> 1, idx * 97 + 13);
+          const trowel = (Math.sin(x * 0.28 + cluster * 3.1) + 1) * 0.12;
+          const t = Math.max(0, Math.min(0.999, cluster * 0.58 + r * 0.28 + trowel));
+          px(x, y, palette[Math.floor(t * palette.length)]);
         }
       }
     }
@@ -234,7 +299,21 @@ export function createVoxelAtlas(): VoxelAtlasBundle {
     }
   });
 
-  drawModernBlock(ctx, TileIndex.Dirt, ['#78350f', '#92400e', '#713f12', '#6b3410', '#5c2b0c']);
+  // Realistic Minecraft-style Dirt with embedded pebbles & earthy grain
+  drawTile(ctx, TileIndex.Dirt, (px, rand) => {
+    const tones = ['#6b3410', '#78350f', '#854d0e', '#5c2b0c', '#92400e'];
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const pebble = hashTile(x >> 1, y >> 1, 404);
+        if (pebble > 0.93) px(x, y, '#94a3b8');
+        else if (pebble > 0.88) px(x, y, '#451a03');
+        else {
+          const v = Math.min(0.999, hashTile(x >> 1, y >> 1, 77) * 0.55 + rand() * 0.45);
+          px(x, y, tones[Math.floor(v * tones.length)]);
+        }
+      }
+    }
+  });
 
   // Farmland furrows
   drawTile(ctx, TileIndex.Farmland, (px, rand) => {
@@ -269,8 +348,24 @@ export function createVoxelAtlas(): VoxelAtlasBundle {
       }
   });
 
-  // Stone & Cobble with crisp depth
-  drawModernBlock(ctx, TileIndex.Stone, ['#94a3b8', '#7b8aa0', '#64748b', '#a8b7ca', '#8393a8'], '#cbd5e1', '#475569');
+  // Realistic Minecraft-style Stone (layered horizontal strata & fractures) & Cobble
+  drawTile(ctx, TileIndex.Stone, (px, rand) => {
+    const tones = ['#64748b', '#7b8aa0', '#94a3b8', '#8393a8', '#566478', '#a8b7ca'];
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const strata = hashTile(x >> 2, y >> 1, 606);
+        const micro = rand();
+        const crack = (y % 9 === 4 && (x + y * 2) % 13 < 4 && strata < 0.32);
+        if (x === 0 || y === 0) px(x, y, '#cbd5e1');
+        else if (x === TILE_SIZE - 1 || y === TILE_SIZE - 1) px(x, y, '#475569');
+        else if (crack) px(x, y, '#475569');
+        else {
+          const pick = Math.floor(Math.min(0.999, strata * 0.65 + micro * 0.35) * tones.length);
+          px(x, y, tones[pick]);
+        }
+      }
+    }
+  });
   drawTile(ctx, TileIndex.Cobble, (px, rand) => {
     const tones = ['#64748b', '#526075', '#94a3b8', '#7b8aa0'];
     for (let y = 0; y < TILE_SIZE; y++)
@@ -346,7 +441,22 @@ export function createVoxelAtlas(): VoxelAtlasBundle {
   drawModernBlock(ctx, TileIndex.PineLeaves, ['#0f766e', '#115e59', '#134e4a', '#e2e8f0'], '#5eead4', '#042f2e');
   drawModernBlock(ctx, TileIndex.PalmLeaves, ['#65a30d', '#4d7c0f', '#84cc16', '#3f6212'], '#a3e635', '#365314');
 
-  drawModernBlock(ctx, TileIndex.Sand, ['#fde047', '#facc15', '#fef08a', '#eab308'], '#fef9c3', '#ca8a04');
+  // Realistic Sand with wind-rippled desert micro-grain
+  drawTile(ctx, TileIndex.Sand, (px, rand) => {
+    const tones = ['#eab308', '#facc15', '#fde047', '#fef08a', '#e5c158'];
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const ripple = Math.sin(y * 0.55 + Math.sin(x * 0.25) * 1.4);
+        const grain = rand();
+        if (grain > 0.95) px(x, y, '#ca8a04');
+        else if (ripple > 0.65) px(x, y, '#fef9c3');
+        else {
+          const idx = Math.floor(Math.min(0.999, (ripple + 1) * 0.28 + grain * 0.44) * tones.length);
+          px(x, y, tones[idx]);
+        }
+      }
+    }
+  });
   drawModernBlock(ctx, TileIndex.Snow, ['#ffffff', '#f8fafc', '#e2e8f0', '#f1f5f9'], '#ffffff', '#cbd5e1');
 
   drawTile(ctx, TileIndex.Ice, (px) => {
@@ -632,6 +742,24 @@ export function createVoxelAtlas(): VoxelAtlasBundle {
     drawModernBlock(ctx, TileIndex.Custom1 + i, ['#38bdf8', '#ffffff'], '#bae6fd', '#0284c7');
   }
 
+  // 16 Realistic Minecraft-Style Colored Concrete Blocks (100..115)
+  drawConcrete34(ctx, TileIndex.ConcreteYellow, '#eab308', '#fde047', '#facc15', '#ca8a04', '#fef9c3');
+  drawConcrete34(ctx, TileIndex.ConcretePurple, '#7e22ce', '#a855f7', '#9333ea', '#581c87', '#d8b4fe');
+  drawConcrete34(ctx, TileIndex.ConcreteRed, '#dc2626', '#f87171', '#ef4444', '#991b1b', '#fecaca');
+  drawConcrete34(ctx, TileIndex.ConcreteOrange, '#ea580c', '#fb923c', '#f97316', '#9a3412', '#fed7aa');
+  drawConcrete34(ctx, TileIndex.ConcreteWhite, '#f1f5f9', '#ffffff', '#e2e8f0', '#cbd5e1', '#ffffff');
+  drawConcrete34(ctx, TileIndex.ConcreteBlack, '#18181b', '#3f3f46', '#27272a', '#09090b', '#52525b');
+  drawConcrete34(ctx, TileIndex.ConcreteGray, '#52525b', '#71717a', '#63636e', '#3f3f46', '#a1a1aa');
+  drawConcrete34(ctx, TileIndex.ConcreteLightGray, '#a1a1aa', '#d4d4d8', '#b8b8c0', '#71717a', '#f4f4f5');
+  drawConcrete34(ctx, TileIndex.ConcreteBlue, '#2563eb', '#60a5fa', '#3b82f6', '#1e40af', '#bfdbfe');
+  drawConcrete34(ctx, TileIndex.ConcreteLightBlue, '#38bdf8', '#7dd3fc', '#0ea5e9', '#0284c7', '#e0f2fe');
+  drawConcrete34(ctx, TileIndex.ConcreteCyan, '#0891b2', '#22d3ee', '#06b6d4', '#155e75', '#a5f3fc');
+  drawConcrete34(ctx, TileIndex.ConcreteGreen, '#15803d', '#22c55e', '#16a34a', '#14532d', '#86efac');
+  drawConcrete34(ctx, TileIndex.ConcreteLime, '#65a30d', '#a3e635', '#84cc16', '#3f6212', '#d9f99d');
+  drawConcrete34(ctx, TileIndex.ConcretePink, '#ec4899', '#f9a8d4', '#f472b6', '#be185d', '#fce7f3');
+  drawConcrete34(ctx, TileIndex.ConcreteMagenta, '#c026d3', '#e879f9', '#d946ef', '#86198f', '#f5d0fe');
+  drawConcrete34(ctx, TileIndex.ConcreteBrown, '#78350f', '#b45309', '#92400e', '#451a03', '#d97706');
+
   const texture = new THREE.CanvasTexture(canvas);
   texture.magFilter = THREE.NearestFilter;
   texture.minFilter = THREE.NearestFilter;
@@ -663,7 +791,7 @@ export function createVoxelAtlas(): VoxelAtlasBundle {
     tilePreviews.set(bId, pCanvas.toDataURL());
   };
 
-  for (let b = 1; b <= BlockId.DoorOpenTop; b++) {
+  for (let b = 1; b <= BlockId.ConcreteBrown; b++) {
     refreshPreview(b as BlockId, getTileForFace(b as BlockId, 'side'));
   }
 
@@ -780,6 +908,22 @@ export function getTileForFace(block: BlockId, faceDir: 'top' | 'bottom' | 'side
     case BlockId.CropPumpkin3: return faceDir === 'side' ? TileIndex.CropPumpkinSide : TileIndex.CropPumpkinTop;
     case BlockId.TNT: return faceDir === 'side' ? TileIndex.TNTSide : TileIndex.TNTTop;
     case BlockId.NukeBomb: return TileIndex.NukeBomb;
+    case BlockId.ConcreteYellow: return TileIndex.ConcreteYellow;
+    case BlockId.ConcretePurple: return TileIndex.ConcretePurple;
+    case BlockId.ConcreteRed: return TileIndex.ConcreteRed;
+    case BlockId.ConcreteOrange: return TileIndex.ConcreteOrange;
+    case BlockId.ConcreteWhite: return TileIndex.ConcreteWhite;
+    case BlockId.ConcreteBlack: return TileIndex.ConcreteBlack;
+    case BlockId.ConcreteGray: return TileIndex.ConcreteGray;
+    case BlockId.ConcreteLightGray: return TileIndex.ConcreteLightGray;
+    case BlockId.ConcreteBlue: return TileIndex.ConcreteBlue;
+    case BlockId.ConcreteLightBlue: return TileIndex.ConcreteLightBlue;
+    case BlockId.ConcreteCyan: return TileIndex.ConcreteCyan;
+    case BlockId.ConcreteGreen: return TileIndex.ConcreteGreen;
+    case BlockId.ConcreteLime: return TileIndex.ConcreteLime;
+    case BlockId.ConcretePink: return TileIndex.ConcretePink;
+    case BlockId.ConcreteMagenta: return TileIndex.ConcreteMagenta;
+    case BlockId.ConcreteBrown: return TileIndex.ConcreteBrown;
     default:
       if (block >= BlockId.Custom1 && block <= BlockId.Custom20) {
         return TileIndex.Custom1 + (block - BlockId.Custom1);

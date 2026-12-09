@@ -105,6 +105,23 @@ export enum BlockId {
   // 2-Block-Tall Door Upper Halves (93..94)
   DoorClosedTop = 93,
   DoorOpenTop = 94,
+  // 16 Colored Concrete Blocks (95..110)
+  ConcreteYellow = 95,
+  ConcretePurple = 96,
+  ConcreteRed = 97,
+  ConcreteOrange = 98,
+  ConcreteWhite = 99,
+  ConcreteBlack = 100,
+  ConcreteGray = 101,
+  ConcreteLightGray = 102,
+  ConcreteBlue = 103,
+  ConcreteLightBlue = 104,
+  ConcreteCyan = 105,
+  ConcreteGreen = 106,
+  ConcreteLime = 107,
+  ConcretePink = 108,
+  ConcreteMagenta = 109,
+  ConcreteBrown = 110,
 }
 
 export type ShotgunId =
@@ -189,7 +206,14 @@ export type StructureId =
   | 'sala_dormitorio'
   | 'sala_generador'
   | 'refugio_subterraneo'
-  | 'refugio_abandonado';
+  | 'refugio_abandonado'
+  | 'hospital'
+  | 'estacion_policia'
+  | 'supermercado'
+  | 'torre_apartamentos'
+  | 'base_militar'
+  | 'gasolinera'
+  | 'bodega_industrial';
 
 export type AnimalId =
   | 'vaca'
@@ -320,8 +344,13 @@ export interface GameSettings {
   rainMode: 'auto' | 'on' | 'off';
 }
 
+export interface ChestSlotEntry {
+  item: HotbarItem;
+  count: number;
+}
+
 export interface SaveData200 {
-  version: '2.0.0' | '2.1.0';
+  version: '2.0.0' | '2.1.0' | '2.2.0';
   timestamp: number;
   seed: number;
   settings: GameSettings;

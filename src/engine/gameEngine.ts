@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MAX_CUSTOM_BLOCKS } from '../config/version';
+import { MAX_CHEST_SLOTS, MAX_CUSTOM_BLOCKS } from '../config/version';
 import {
   ActiveStatusEffect,
   AnimalId,
@@ -8,6 +8,7 @@ import {
   ArmorTier,
   BlockId,
   BucketId,
+  ChestSlotEntry,
   CropSeedId,
   CustomBlockDef,
   FoodId,
@@ -38,19 +39,22 @@ import {
 import { CraftingRecipe } from '../data/crafting';
 import { createVoxelAtlas, VoxelAtlasBundle } from './textures';
 import { AtmosphericSky } from './skySystem';
+import { GhostPreviewManager } from './ghostPreview';
 import { InfiniteVoxelWorld, WATER_LEVEL } from '../world/infiniteWorld';
 import { seedFromString } from '../world/noise';
-import { stampStructure, STRUCTURE_CATALOG } from '../world/structures';
+import { getStructureFootprint, stampStructure, STRUCTURE_CATALOG } from '../world/structures';
 import { createFurnitureMesh, FURNITURE_CATALOG } from '../mods/furniture';
-import { createVaultDoor, LiveVaultDoor, updateVaultDoor } from '../mods/vaultDoor';
+import { createVaultDoor, isBlockedByVaultDoor, LiveVaultDoor, updateVaultDoor } from '../mods/vaultDoor';
 import { createVehicleMesh, LiveVehicle, VEHICLE_CATALOG } from '../mods/vehicles';
 import { NUKE_CATALOG, NukeSystem } from '../mods/nukes';
 import { ANIMAL_CATALOG, createAnimalMesh, LiveAnimal } from '../mods/animals';
 import { createUprightHumanNpc, LiveNpc, NPC_CATALOG } from '../mods/npcs';
 import { sfx } from '../audio/sfx';
 
-const SAVE_KEY = 'krassman_2_1_0_save';
+const SAVE_KEY = 'krassman_2_2_0_save';
+const LEGACY_SAVE_KEY_210 = 'krassman_2_1_0_save';
 const LEGACY_SAVE_KEY = 'krassman_2_0_0_save';
+const CHESTS_STORAGE_KEY = 'krassman_2_2_0_chests';
 
 function disposeObject3D(obj: THREE.Object3D) {
   obj.traverse((child) => {
@@ -86,6 +90,7 @@ export interface EngineSnapshot {
   nearVehicle: LiveVehicle | null;
   screenFlashAlpha: number;
   armor: ArmorSet;
+  placementRotationDeg: number;
 }
 
 export interface EngineCallbacks {
@@ -94,6 +99,7 @@ export interface EngineCallbacks {
   onRequestDetonatorConfirm: (linkedCount: number) => void;
   onOpenSiloConsole: (siloPos: THREE.Vector3) => void;
   onOpenCraftingTab: (tier: 'basico' | 'avanzado') => void;
+  onOpenChest: (chestKey: string, rec: PlacedFurnitureRecord) => void;
 }
 
 interface BulletTracer {
@@ -162,6 +168,7 @@ export class KrassmanEngine {
   // Entities
   private furnitureRecords: PlacedFurnitureRecord[] = [];
   private furnitureMeshes = new Map<string, THREE.Group>();
+  private chestStorage = new Map<string, ChestSlotEntry[]>();
   private vaultDoors: LiveVaultDoor[] = [];
   private vehicles: LiveVehicle[] = [];
   public activeVehicle: LiveVehicle | null = null;
@@ -169,6 +176,11 @@ export class KrassmanEngine {
   private animals: LiveAnimal[] = [];
   private tracers: BulletTracer[] = [];
   public nukes: NukeSystem;
+
+  // Placement rotation (0, 1, 2, 3 -> 0°, 90°, 180°, 270°) & Real-time Ghost Preview
+  public placementRotationSteps: 0 | 1 | 2 | 3 = 0;
+  private ghostPreview: GhostPreviewManager;
+  private raycaster = new THREE.Raycaster();
 
   private highlightBox: THREE.LineSegments;
   private clock = new THREE.Clock();
@@ -243,6 +255,11 @@ export class KrassmanEngine {
     this.highlightBox.visible = false;
     this.scene.add(this.highlightBox);
 
+    this.ghostPreview = new GhostPreviewManager();
+    this.scene.add(this.ghostPreview.group);
+
+    this.loadChestsFromStorage();
+
     this.nukes = new NukeSystem(
       this.scene,
       this.world,
@@ -266,10 +283,112 @@ export class KrassmanEngine {
 
   public hasSavedGame(): boolean {
     try {
-      return !!(localStorage.getItem(SAVE_KEY) || localStorage.getItem(LEGACY_SAVE_KEY));
+      return !!(
+        localStorage.getItem(SAVE_KEY) ||
+        localStorage.getItem(LEGACY_SAVE_KEY_210) ||
+        localStorage.getItem(LEGACY_SAVE_KEY)
+      );
     } catch {
       return false;
     }
+  }
+
+  // === 20-SLOT PERSISTENT CHEST STORAGE (localStorage per coordinate x,y,z) ===
+  public getChestKey(x: number, y: number, z: number): string {
+    return `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  }
+
+  private loadChestsFromStorage() {
+    this.chestStorage.clear();
+    try {
+      const raw = localStorage.getItem(CHESTS_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Record<string, ChestSlotEntry[]>;
+      for (const [key, list] of Object.entries(parsed)) {
+        if (Array.isArray(list)) {
+          this.chestStorage.set(key, list.slice(0, MAX_CHEST_SLOTS));
+        }
+      }
+    } catch {
+      // Ignore malformed storage
+    }
+  }
+
+  private persistChests() {
+    try {
+      const obj: Record<string, ChestSlotEntry[]> = {};
+      for (const [k, v] of this.chestStorage.entries()) {
+        if (v.length > 0) obj[k] = v.slice(0, MAX_CHEST_SLOTS);
+      }
+      localStorage.setItem(CHESTS_STORAGE_KEY, JSON.stringify(obj));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+
+  public getChestContents(chestKey: string): ChestSlotEntry[] {
+    return this.chestStorage.get(chestKey) || [];
+  }
+
+  public depositItemToChest(chestKey: string, item: HotbarItem, amount = 1): boolean {
+    const entries = [...(this.chestStorage.get(chestKey) || [])];
+    const existing = entries.find((e) => e.item.kind === item.kind && e.item.id === item.id);
+    if (existing) {
+      existing.count += amount;
+    } else {
+      if (entries.length >= MAX_CHEST_SLOTS) {
+        this.callbacks.onToast(`🧰 Cofre lleno (máximo ${MAX_CHEST_SLOTS} objetos diferentes)`);
+        return false;
+      }
+      entries.push({ item: { ...item, count: undefined }, count: amount });
+    }
+    this.chestStorage.set(chestKey, entries);
+    this.persistChests();
+    return true;
+  }
+
+  public depositHotbarSlotToChest(chestKey: string, hotbarIdx: number): boolean {
+    const item = this.hotbar[hotbarIdx];
+    if (!item) return false;
+    const bagKey = `${item.kind}:${item.id}`;
+    const isSurv = this.settings.mode === 'supervivencia';
+    const qty = isSurv ? Math.max(1, this.bag[bagKey] || item.count || 1) : Math.max(1, item.count || 1);
+
+    if (!this.depositItemToChest(chestKey, item, qty)) return false;
+
+    if (isSurv) {
+      this.bag[bagKey] = Math.max(0, (this.bag[bagKey] || qty) - qty);
+      if (this.bag[bagKey] <= 0) {
+        delete this.bag[bagKey];
+        this.hotbar[hotbarIdx] = null;
+      } else {
+        this.hotbar[hotbarIdx] = { ...item, count: this.bag[bagKey] };
+      }
+    }
+    this.emitSnapshot();
+    return true;
+  }
+
+  public withdrawFromChest(chestKey: string, slotIdx: number): boolean {
+    const entries = [...(this.chestStorage.get(chestKey) || [])];
+    if (slotIdx < 0 || slotIdx >= entries.length) return false;
+    const [removed] = entries.splice(slotIdx, 1);
+    if (entries.length > 0) this.chestStorage.set(chestKey, entries);
+    else this.chestStorage.delete(chestKey);
+    this.persistChests();
+
+    this.giveItem(removed.item, removed.count);
+    this.emitSnapshot();
+    return true;
+  }
+
+  // === PLACEMENT ROTATION (0°, 90°, 180°, 270°) ===
+  public rotatePlacement() {
+    this.placementRotationSteps = ((this.placementRotationSteps + 1) % 4) as 0 | 1 | 2 | 3;
+    sfx.playButton();
+    const deg = this.placementRotationSteps * 90;
+    this.callbacks.onToast(`↻ Rotación: ${deg}°`);
+    this.emitSnapshot();
   }
 
   public applySettings(s: Partial<GameSettings>) {
@@ -284,6 +403,9 @@ export class KrassmanEngine {
   public startNewWorld(settings: GameSettings) {
     this.applySettings(settings);
     this.clearDynamicEntities();
+    this.chestStorage.clear();
+    this.persistChests();
+    this.placementRotationSteps = 0;
     this.nukes.clearAll();
     this.activeEffects.clear();
 
@@ -330,12 +452,16 @@ export class KrassmanEngine {
 
   public loadSavedGame(overrideSettings?: Partial<GameSettings>): boolean {
     try {
-      const raw = localStorage.getItem(SAVE_KEY) || localStorage.getItem(LEGACY_SAVE_KEY);
+      const raw =
+        localStorage.getItem(SAVE_KEY) ||
+        localStorage.getItem(LEGACY_SAVE_KEY_210) ||
+        localStorage.getItem(LEGACY_SAVE_KEY);
       if (!raw) return false;
       const data = JSON.parse(raw) as SaveData200;
-      if (data.version !== '2.0.0' && data.version !== '2.1.0') return false;
+      if (data.version !== '2.0.0' && data.version !== '2.1.0' && data.version !== '2.2.0') return false;
 
       this.clearDynamicEntities();
+      this.loadChestsFromStorage();
       this.nukes.clearAll();
       this.activeEffects.clear();
 
@@ -391,7 +517,7 @@ export class KrassmanEngine {
   public saveProgress() {
     try {
       const save: SaveData200 = {
-        version: '2.1.0',
+        version: '2.2.0',
         timestamp: Date.now(),
         seed: this.world.seed,
         settings: { ...this.settings },
@@ -776,6 +902,11 @@ export class KrassmanEngine {
           this.callbacks.onOpenSiloConsole(new THREE.Vector3(rec.x, rec.y, rec.z));
           return;
         }
+        if (rec.type === 'cofre') {
+          sfx.playButton();
+          this.callbacks.onOpenChest(this.getChestKey(rec.x, rec.y, rec.z), rec);
+          return;
+        }
         if (rec.type === 'mesa_trabajo') {
           this.callbacks.onOpenCraftingTab('basico');
           return;
@@ -835,13 +966,32 @@ export class KrassmanEngine {
       return;
     }
 
-    // 7. Upright Human NPCs
+    // 7. Upright Human NPCs — placed EXACTLY centered on top of the pointed block (x+0.5, y+1, z+0.5)!
     if (item.kind === 'npc') {
-      const pos = hit
-        ? new THREE.Vector3(hit.placePos.x + 0.5, hit.placePos.y, hit.placePos.z + 0.5)
-        : this.playerPos.clone().addScaledVector(new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)), 3.5);
-      pos.y = this.world.getSurfaceY(pos.x, pos.z);
-      this.spawnNpcInternal(item.id as NpcId, pos);
+      let spawnPos: THREE.Vector3;
+      if (hit) {
+        const topX = Math.floor(hit.blockPos.x);
+        const topY = Math.floor(hit.blockPos.y) + 1;
+        const topZ = Math.floor(hit.blockPos.z);
+        if (!this.world.isSolid(topX, topY, topZ) && !this.world.isSolid(topX, topY + 1, topZ)) {
+          spawnPos = new THREE.Vector3(topX + 0.5, topY, topZ + 0.5);
+        } else {
+          spawnPos = new THREE.Vector3(
+            Math.floor(hit.placePos.x) + 0.5,
+            Math.floor(hit.placePos.y),
+            Math.floor(hit.placePos.z) + 0.5
+          );
+        }
+      } else {
+        const fwdPos = this.playerPos
+          .clone()
+          .addScaledVector(new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)), 3.5);
+        const fx = Math.floor(fwdPos.x);
+        const fz = Math.floor(fwdPos.z);
+        spawnPos = new THREE.Vector3(fx + 0.5, this.world.getSurfaceY(fx, fz), fz + 0.5);
+      }
+      const faceYaw = Math.atan2(this.playerPos.x - spawnPos.x, this.playerPos.z - spawnPos.z);
+      this.spawnNpcInternal(item.id as NpcId, spawnPos, undefined, undefined, faceYaw);
       sfx.playBuild();
       this.callbacks.onToast(`${NPC_CATALOG[item.id as NpcId].icon} ${NPC_CATALOG[item.id as NpcId].name} colocado`);
       return;
@@ -850,28 +1000,39 @@ export class KrassmanEngine {
     // 8. Classic Articulated Animals
     if (item.kind === 'animal') {
       const pos = hit
-        ? new THREE.Vector3(hit.placePos.x + 0.5, hit.placePos.y, hit.placePos.z + 0.5)
+        ? new THREE.Vector3(Math.floor(hit.blockPos.x) + 0.5, Math.floor(hit.blockPos.y) + 1, Math.floor(hit.blockPos.z) + 0.5)
         : this.playerPos.clone().addScaledVector(new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)), 3.5);
-      pos.y = this.world.getSurfaceY(pos.x, pos.z);
+      if (!hit) pos.y = this.world.getSurfaceY(pos.x, pos.z);
       this.spawnAnimalInternal(item.id as AnimalId, pos);
       sfx.playBuild();
       this.callbacks.onToast(`${ANIMAL_CATALOG[item.id as AnimalId].icon} ${ANIMAL_CATALOG[item.id as AnimalId].name} colocado`);
       return;
     }
 
-    // 9. Complete Buildings, Silos & Fallout Shelters
+    // 9. Complete Buildings, Silos & Fallout Shelters (with 90° Rotation & non-repeating Vault Numbers!)
     if (item.kind === 'structure') {
       const sId = item.id as StructureId;
       const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
       const base = hit ? hit.placePos : this.playerPos.clone().addScaledVector(forward, 8);
-      const sy = this.world.getSurfaceY(base.x, base.z);
+      const sy = hit ? Math.floor(hit.placePos.y) : this.world.getSurfaceY(base.x, base.z);
+
+      // Avoid repeating vault numbers of nearby existing vaults
+      const nearbyVaultNums = new Set<number>();
+      for (const vd of this.vaultDoors) {
+        if (Math.hypot(vd.record.x - base.x, vd.record.z - base.z) < 280) {
+          nearbyVaultNums.add(vd.record.vaultNumber);
+        }
+      }
+
       const res = stampStructure(
         sId,
         base.x,
         sy,
         base.z,
         (x, y, z, b) => this.world.setBlock(x, y, z, b, true, false),
-        this.world.seed
+        this.world.seed,
+        this.placementRotationSteps,
+        nearbyVaultNums
       );
       this.world.flushDirtyChunks();
       for (const f of res.furnitureToAdd) {
@@ -891,11 +1052,11 @@ export class KrassmanEngine {
       for (const a of res.animalsToAdd) this.spawnAnimalInternal(a.type, new THREE.Vector3(a.x, a.y, a.z));
       for (const n of res.npcsToAdd) this.spawnNpcInternal(n.type, new THREE.Vector3(n.x, n.y, n.z));
       sfx.playBuild();
-      this.callbacks.onToast(`${STRUCTURE_CATALOG[sId].icon} ${STRUCTURE_CATALOG[sId].name} colocado`);
+      this.callbacks.onToast(`${STRUCTURE_CATALOG[sId].icon} ${STRUCTURE_CATALOG[sId].name} colocado (${this.placementRotationSteps * 90}°)`);
       return;
     }
 
-    // 10. Furniture
+    // 10. Furniture & Consoles (with exact 90° Rotation matching Ghost Preview!)
     if (item.kind === 'furniture') {
       const fId = item.id as FurnitureId;
       const pos = hit ? hit.placePos : this.playerPos.clone().addScaledVector(new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)), 3);
@@ -905,9 +1066,10 @@ export class KrassmanEngine {
         x: Math.floor(pos.x) + 0.5,
         y: Math.floor(pos.y),
         z: Math.floor(pos.z) + 0.5,
-        rotY: this.yaw,
+        rotY: this.placementRotationSteps * (Math.PI / 2),
       });
       sfx.playBuild();
+      this.saveProgress();
       return;
     }
 
@@ -1192,12 +1354,116 @@ export class KrassmanEngine {
     }
   }
 
+  /**
+   * Raycasts against all placed furniture & consoles (beds, tables, chairs, sofas, chests,
+   * gaming consoles, control consoles, vault consoles, silo consoles) so ANY can be removed manually!
+   */
+  private raycastFurniture(
+    eye: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist = 7.5
+  ): { record: PlacedFurnitureRecord; dist: number } | null {
+    this.raycaster.set(eye, dir);
+    this.raycaster.near = 0.1;
+    this.raycaster.far = maxDist;
+
+    let bestRec: PlacedFurnitureRecord | null = null;
+    let bestDist = maxDist + 1;
+
+    for (const rec of this.furnitureRecords) {
+      const center = new THREE.Vector3(rec.x, rec.y + 0.65, rec.z);
+      const roughDist = center.distanceTo(eye);
+      if (roughDist > maxDist + 1.5) continue;
+
+      const group = this.furnitureMeshes.get(rec.id);
+      if (group) {
+        group.updateMatrixWorld(true);
+        const hits = this.raycaster.intersectObject(group, true);
+        if (hits.length > 0 && hits[0].distance < bestDist) {
+          bestDist = hits[0].distance;
+          bestRec = rec;
+          continue;
+        }
+      }
+
+      // Fallback cone check for very thin parts/handles
+      const toF = center.sub(eye);
+      const d = toF.length();
+      if (d < Math.min(4.8, bestDist) && toF.normalize().dot(dir) > 0.94) {
+        bestDist = d;
+        bestRec = rec;
+      }
+    }
+
+    return bestRec ? { record: bestRec, dist: bestDist } : null;
+  }
+
+  public removeFurnitureRecord(rec: PlacedFurnitureRecord) {
+    const mesh = this.furnitureMeshes.get(rec.id);
+    if (mesh) {
+      this.scene.remove(mesh);
+      disposeObject3D(mesh);
+      this.furnitureMeshes.delete(rec.id);
+    }
+    this.furnitureRecords = this.furnitureRecords.filter((f) => f.id !== rec.id);
+
+    // If bed was removed, wake any NPC assigned to it
+    if (rec.type === 'cama') {
+      for (const n of this.npcs) {
+        if (n.bedId === rec.id) {
+          n.bedId = undefined;
+          n.sleeping = false;
+          n.sleepBadge.visible = false;
+        }
+      }
+    }
+
+    // If chest was removed, cleanly return all stored contents to the player & clear storage!
+    let returnedCount = 0;
+    if (rec.type === 'cofre') {
+      const key = this.getChestKey(rec.x, rec.y, rec.z);
+      const stored = this.chestStorage.get(key);
+      if (stored && stored.length > 0) {
+        for (const entry of stored) {
+          this.giveItem(entry.item, entry.count);
+          returnedCount += entry.count;
+        }
+      }
+      this.chestStorage.delete(key);
+      this.persistChests();
+    }
+
+    if (this.settings.mode === 'supervivencia') {
+      const meta = FURNITURE_CATALOG[rec.type];
+      this.giveItem({ kind: 'furniture', id: rec.type, name: meta.name, icon: meta.icon }, 1);
+    }
+
+    sfx.playBreak();
+    const meta = FURNITURE_CATALOG[rec.type];
+    if (returnedCount > 0) {
+      this.callbacks.onToast(`🧰 ${meta.name} retirado (+${returnedCount} objeto(s) devueltos)`);
+    } else {
+      this.callbacks.onToast(`🔨 ${meta.name} retirado`);
+    }
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
   public performBreak() {
     if (this.paused || this.activeVehicle) return;
     sfx.unlock();
     const eye = this.playerPos.clone().add(new THREE.Vector3(0, 1.55, 0));
     const dir = this.getLookDirection();
     const hit = this.world.raycast(eye, dir, 8.5, false);
+    const blockDist = hit ? hit.blockPos.clone().addScalar(0.5).distanceTo(eye) : Infinity;
+
+    // 1. Check ALL furniture & consoles (beds, tables, chairs, sofas, chests, game/control/vault/silo consoles)
+    const furnHit = this.raycastFurniture(eye, dir, 7.5);
+    if (furnHit && furnHit.dist <= blockDist + 0.35) {
+      this.removeFurnitureRecord(furnHit.record);
+      return;
+    }
+
     if (!hit) return;
 
     const b = hit.blockId;
@@ -1344,27 +1610,36 @@ export class KrassmanEngine {
     this.vaultDoors.push(door);
   }
 
-  private spawnNpcInternal(type: NpcId, pos: THREE.Vector3, id?: string, overrideShotgun?: ShotgunId) {
+  private spawnNpcInternal(
+    type: NpcId,
+    pos: THREE.Vector3,
+    id?: string,
+    overrideShotgun?: ShotgunId,
+    initialYaw = 0
+  ) {
     // Unlimited units (NO MAX_NPCS / MAX_UNITS cap!) — mobile FPS maintained via distance LOD!
     const built = createUprightHumanNpc(type, overrideShotgun);
     built.mesh.position.set(pos.x, pos.y, pos.z);
-    built.mesh.rotation.set(0, 0, 0); // STRICTLY UPRIGHT (+Y)!
+    built.mesh.rotation.set(0, initialYaw, 0); // STRICTLY UPRIGHT (+Y)!
     this.scene.add(built.mesh);
     this.npcs.push({
       ...built,
       id: id || `npc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       position: pos.clone(),
       targetPos: pos.clone(),
-      yaw: 0,
+      yaw: initialYaw,
       walkPhase: Math.random() * 6,
       recoilTimer: 0,
-      waitTimer: 1.5 + Math.random() * 2,
+      waitTimer: 1.8 + Math.random() * 2,
       hp: built.meta.maxHp,
       maxHp: built.meta.maxHp,
       sleeping: false,
       bedId: undefined,
       aiTickAccum: Math.random() * 0.25,
       attackCooldown: 0.5,
+      steerAngle: 0,
+      steerTimer: 0,
+      stuckCount: 0,
     });
   }
 
@@ -1398,7 +1673,13 @@ export class KrassmanEngine {
   }
 
   private updateAtmosphere(dt: number) {
-    const dayFactor = this.sky.update(dt, this.timeOfDay, this.playerPos, this.raining);
+    const dayFactor = this.sky.update(
+      dt,
+      this.timeOfDay,
+      this.playerPos,
+      this.raining,
+      (x, z) => this.world.getHighestSolidY(x, z)
+    );
     this.scene.background = this.sky.currentSkyColor;
 
     const fogFar = Math.max(52, this.settings.renderDistance * 16);
@@ -1717,7 +1998,21 @@ export class KrassmanEngine {
     return false;
   }
 
+  public isAnyVaultDoorBlocking(
+    x: number,
+    y: number,
+    z: number,
+    radius = 0.28,
+    entityHeight = 1.7
+  ): boolean {
+    for (const vd of this.vaultDoors) {
+      if (isBlockedByVaultDoor(vd, x, y, z, radius, entityHeight)) return true;
+    }
+    return false;
+  }
+
   private collidesBodyAt(x: number, y: number, z: number): boolean {
+    if (this.isAnyVaultDoorBlocking(x, y, z, 0.3, 1.7)) return true;
     const r = 0.28;
     for (const dx of [-r, r])
       for (const dz of [-r, r])
@@ -1727,6 +2022,7 @@ export class KrassmanEngine {
   }
 
   private collidesHeadAt(x: number, y: number, z: number): boolean {
+    if (this.isAnyVaultDoorBlocking(x, y - 1.65, z, 0.3, 1.7)) return true;
     const r = 0.28;
     for (const dx of [-r, r])
       for (const dz of [-r, r])
@@ -1764,7 +2060,8 @@ export class KrassmanEngine {
     } else if (v.meta.domain === 'land') {
       const sy = this.world.getSurfaceY(nx, nz);
       const liq = this.world.isLiquid(nx, sy - 1, nz);
-      if (!liq && Math.abs(sy - v.position.y) <= 2.2) {
+      const doorBlocked = this.isAnyVaultDoorBlocking(nx, v.position.y, nz, 1.1, 1.8);
+      if (!liq && !doorBlocked && Math.abs(sy - v.position.y) <= 2.2) {
         v.position.x = nx;
         v.position.z = nz;
         v.position.y += (sy - v.position.y) * Math.min(1, dt * 12);
@@ -1901,15 +2198,33 @@ export class KrassmanEngine {
         n.sleepBadge.visible = false;
       }
 
-      // 2. Faction Combat with Shotguns! (Active during day, or if awake at night)
+      // 2. Faction Combat with Shotguns!
+      // Military actively defend villagers against Gunners (Artilleros), Raiders (Saqueadores) & Mutants!
       if (n.meta.faction === 'militar') {
-        const target = this.npcs.find(
-          (o) => (o.meta.faction === 'enemigo' || o.meta.faction === 'mutante') && o.hp > 0 && o.position.distanceTo(n.position) < 22
-        );
-        if (target) {
-          this.engageWithShotgun(n, target.position, () => {
-            target.hp -= n.shotgun ? SHOTGUN_CATALOG[n.shotgun].damage * 0.65 : 22;
-            this.updateNpcHpBar(target);
+        let bestTarget: LiveNpc | null = null;
+        let bestScore = Infinity;
+        for (const o of this.npcs) {
+          if ((o.meta.faction !== 'enemigo' && o.meta.faction !== 'mutante') || o.hp <= 0) continue;
+          const distSelf = o.position.distanceTo(n.position);
+          if (distSelf > 28) continue;
+          // Prioritize hostiles threatening nearby villagers!
+          let threateningVillager = false;
+          for (const v of this.npcs) {
+            if (v.meta.faction === 'aldeano' && v.hp > 0 && v.position.distanceTo(o.position) < 16) {
+              threateningVillager = true;
+              break;
+            }
+          }
+          const score = threateningVillager ? distSelf * 0.55 : distSelf;
+          if (score < bestScore) {
+            bestScore = score;
+            bestTarget = o;
+          }
+        }
+        if (bestTarget) {
+          this.engageWithShotgun(n, bestTarget.position, () => {
+            bestTarget!.hp -= n.shotgun ? SHOTGUN_CATALOG[n.shotgun].damage * 0.65 : 22;
+            this.updateNpcHpBar(bestTarget!);
           }, stepDt);
           continue;
         }
@@ -1934,6 +2249,45 @@ export class KrassmanEngine {
               if (n.meta.faction === 'mutante') this.applyStatusEffect('radiacion', 4);
             }
           }, stepDt);
+          continue;
+        }
+      }
+
+      // 2b. Villagers flee from nearby hostile Gunners/Raiders/Mutants toward cover or nearby Military!
+      if (n.meta.faction === 'aldeano') {
+        const nearbyThreat = this.npcs.find(
+          (o) =>
+            (o.meta.faction === 'enemigo' || o.meta.faction === 'mutante') &&
+            o.hp > 0 &&
+            o.position.distanceTo(n.position) < 13
+        );
+        if (nearbyThreat) {
+          const away = n.position.clone().sub(nearbyThreat.position).setY(0);
+          if (away.lengthSq() < 0.01) away.set(1, 0, 0);
+          away.normalize().multiplyScalar(8);
+          const fleeGoal = n.position.clone().add(away);
+          this.walkUprightNpcToward(n, fleeGoal, 2.75, stepDt);
+          continue;
+        }
+      }
+
+      // 2c. Smart Shelter Seeking during Rain, Night (when awake), or nearby Radiation!
+      // Strictly respects closed Vault Doors (never attempts to clip through closed vault doors).
+      const nearRad = this.isNearRadiation(n.position);
+      const wantsShelter = n.meta.faction !== 'mutante' && (this.raining || nearRad || night);
+      if (wantsShelter) {
+        const sheltered = nearRad
+          ? this.world.hasVaultRoofOverhead(n.position.x, n.position.y, n.position.z)
+          : this.isPositionUnderRoof(n.position.x, n.position.y, n.position.z);
+        if (sheltered) {
+          // Stay safely sheltered indoors until rain/radiation/night passes
+          this.resetLimbPose(n);
+          n.mesh.rotation.set(0, n.yaw, 0);
+          continue;
+        }
+        const shelterSpot = this.findNearestShelterSpot(n.position, nearRad);
+        if (shelterSpot) {
+          this.walkUprightNpcToward(n, shelterSpot, nearRad ? 2.8 : 2.3, stepDt);
           continue;
         }
       }
@@ -2019,27 +2373,97 @@ export class KrassmanEngine {
     n.rightArm.rotation.x = n.shotgun ? -0.55 : 0;
   }
 
+  private isPositionUnderRoof(x: number, y: number, z: number): boolean {
+    return this.world.getHighestSolidY(x, z) > Math.floor(y) + 1.5;
+  }
+
+  private isNearRadiation(pos: THREE.Vector3): boolean {
+    for (const z of this.nukes.radiationZones) {
+      if (pos.distanceTo(z.center) <= z.radius + 10) return true;
+    }
+    return false;
+  }
+
   /**
-   * Grounded NPC movement with STRICT 1-BLOCK MAX JUMP LIMIT & 2-Block Door Navigation:
-   * - Units can NEVER jump walls/structures > 1 block high; they must enter/exit via 2-block doors!
-   * - Automatically opens closed 2-block doors and walks smoothly down shelter stairs.
+   * Finds a nearby covered building interior, doorway, or OPEN vault interior for shelter.
+   * Respects closed vault doors (never directs NPCs through a closed vault door).
    */
-  private walkUprightNpcToward(n: LiveNpc, goal: THREE.Vector3, speed: number, dt: number) {
-    const dx = goal.x - n.position.x;
-    const dz = goal.z - n.position.z;
-    const len = Math.hypot(dx, dz);
-    if (len < 0.08) {
-      this.resetLimbPose(n);
-      return;
+  private findNearestShelterSpot(pos: THREE.Vector3, preferVault: boolean): THREE.Vector3 | null {
+    // 1. If seeking vault shelter (radiation), check for an OPEN vault door nearby first!
+    if (preferVault) {
+      let bestOpenVault: THREE.Vector3 | null = null;
+      let bestVD = 32;
+      for (const vd of this.vaultDoors) {
+        if (!vd.record.open || vd.openProgress < 0.92) continue;
+        const d = Math.hypot(vd.record.x - pos.x, vd.record.z - pos.z);
+        if (d < bestVD) {
+          bestVD = d;
+          // Target just inside the open vault doorway (-Z in door local space)
+          const sin = Math.sin(vd.record.rotY);
+          const cos = Math.cos(vd.record.rotY);
+          bestOpenVault = new THREE.Vector3(
+            vd.record.x - sin * 2.2,
+            vd.record.y,
+            vd.record.z - cos * 2.2
+          );
+        }
+      }
+      if (bestOpenVault) return bestOpenVault;
     }
 
-    const stepX = (dx / len) * speed * dt;
-    const stepZ = (dz / len) * speed * dt;
-    const nx = n.position.x + stepX;
-    const nz = n.position.z + stepZ;
-    const curY = Math.round(n.position.y);
+    // 2. Check nearby roofed furniture spots (inside houses/buildings/open vaults)
+    let bestSpot: THREE.Vector3 | null = null;
+    let bestD = 24;
+    for (const f of this.furnitureRecords) {
+      if (f.type === 'consola_silo') continue;
+      if (!this.isPositionUnderRoof(f.x, f.y, f.z)) continue;
+      if (preferVault && !this.world.hasVaultRoofOverhead(f.x, f.y, f.z)) continue;
+      const d = Math.hypot(f.x - pos.x, f.z - pos.z);
+      if (d < bestD) {
+        bestD = d;
+        bestSpot = new THREE.Vector3(f.x, f.y, f.z);
+      }
+    }
+    if (bestSpot) return bestSpot;
 
-    // Smart 2-block doorway interaction: open closed 2-block wooden doors automatically!
+    // 3. Fallback: scan for nearby 2-block doorway leading under a roof
+    const door = this.findNearbyDoorway(pos, Math.round(pos.y), 12);
+    if (door) return door;
+
+    return null;
+  }
+
+  /**
+   * Checks if stepping onto (nx, nextY, nz) exposes an NPC to real hazards:
+   * - Lava, Poison, Radioactive liquid, or any liquid
+   * - Radioactive blocks (Uranium)
+   * - High cliff drop-offs (>= 3 blocks down)
+   * - Closed or moving Vault Doors
+   */
+  private isHazardousForNpc(nx: number, nextY: number, nz: number): boolean {
+    if (this.isAnyVaultDoorBlocking(nx, nextY, nz, 0.34, 1.7)) return true;
+    const below = this.world.getBlock(nx, nextY - 1, nz);
+    const feet = this.world.getBlock(nx, nextY, nz);
+    const head = this.world.getBlock(nx, nextY + 1, nz);
+    if (
+      BLOCK_CATALOG[below]?.liquid ||
+      BLOCK_CATALOG[feet]?.liquid ||
+      BLOCK_CATALOG[head]?.liquid ||
+      BLOCK_CATALOG[below]?.radioactive ||
+      BLOCK_CATALOG[feet]?.radioactive
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Evaluates whether an NPC at curY can safely step to (nx, nz),
+   * enforcing STRICT 1-block max step-up, max 2-block safe step-down (avoids cliff drops),
+   * solid vault door collision, and hazard avoidance!
+   */
+  private resolveNpcStepY(nx: number, curY: number, nz: number): number | null {
+    // Auto-open 2-block wooden doors right ahead
     const aheadFoot = this.world.getBlock(nx, curY, nz);
     const aheadHead = this.world.getBlock(nx, curY + 1, nz);
     if (aheadFoot === BlockId.DoorClosed || aheadFoot === BlockId.DoorClosedTop) {
@@ -2048,12 +2472,10 @@ export class KrassmanEngine {
       this.toggleDoorAt(nx, curY + 1, nz, true);
     }
 
-    // Check if next cell is passable at current Y (2-block headroom), OR step down, OR step UP AT MOST 1 BLOCK!
     let nextY: number | null = null;
     const canWalkFlat = !this.world.isSolid(nx, curY, nz) && !this.world.isSolid(nx, curY + 1, nz);
 
     if (canWalkFlat) {
-      // Find solid ground at curY - 1, or step down 1-2 blocks (stairs/slopes)
       if (this.world.isSolid(nx, curY - 1, nz)) {
         nextY = curY;
       } else if (this.world.isSolid(nx, curY - 2, nz)) {
@@ -2061,6 +2483,7 @@ export class KrassmanEngine {
       } else if (this.world.isSolid(nx, curY - 3, nz)) {
         nextY = curY - 2;
       }
+      // Note: drops of 3+ blocks leave nextY === null so NPCs naturally avoid high cliff edges!
     } else {
       // STRICT 1-BLOCK MAX JUMP: only allow stepping up +1 if both (curY+1) and (curY+2) are clear!
       if (
@@ -2072,21 +2495,90 @@ export class KrassmanEngine {
       }
     }
 
-    if (nextY === null || this.world.isLiquid(nx, nextY - 1, nz) || this.world.isLiquid(nx, nextY, nz)) {
-      // Blocked by a 2+ block wall/structure! Look for a nearby 2-block doorway to steer toward instead.
-      const doorGoal = this.findNearbyDoorway(n.position, curY, 7);
-      if (doorGoal && doorGoal.distanceTo(n.position) > 0.6) {
+    if (nextY === null) return null;
+    if (this.isHazardousForNpc(nx, nextY, nz)) return null;
+    return nextY;
+  }
+
+  /**
+   * Smart Grounded NPC movement (2.2.0):
+   * - Obstacle & wall avoidance with angled detour steering + 2-block doorway seeking
+   * - Avoids lava, toxic/radioactive liquids, and high cliff edges
+   * - Strictly blocked by closed/moving Vault Doors
+   * - Strictly 1-block max jump & 100% upright (+Y)
+   */
+  private walkUprightNpcToward(n: LiveNpc, goal: THREE.Vector3, speed: number, dt: number) {
+    const dx = goal.x - n.position.x;
+    const dz = goal.z - n.position.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.08) {
+      this.resetLimbPose(n);
+      return;
+    }
+
+    const curY = Math.round(n.position.y);
+    const stepDist = speed * dt;
+    const baseAngle = Math.atan2(dx, dz);
+
+    if (n.steerTimer > 0) {
+      n.steerTimer = Math.max(0, n.steerTimer - dt);
+      if (n.steerTimer <= 0) n.steerAngle = 0;
+    }
+
+    // Try current steered heading first, then direct heading, then angled detours (±45°, ±90°, ±135°)
+    const offsets =
+      n.steerAngle !== 0
+        ? [n.steerAngle, 0, Math.sign(n.steerAngle) * 1.35, -n.steerAngle, -Math.sign(n.steerAngle) * 1.57]
+        : [0, 0.78, -0.78, 1.57, -1.57, 2.35, -2.35];
+
+    let chosenX = n.position.x;
+    let chosenZ = n.position.z;
+    let chosenY: number | null = null;
+    let chosenAngle = baseAngle;
+
+    for (const off of offsets) {
+      const ang = baseAngle + off;
+      const probeDist = Math.max(stepDist, 0.42);
+      const px = n.position.x + Math.sin(ang) * probeDist;
+      const pz = n.position.z + Math.cos(ang) * probeDist;
+      const candY = this.resolveNpcStepY(px, curY, pz);
+      if (candY !== null) {
+        const nx = n.position.x + Math.sin(ang) * stepDist;
+        const nz = n.position.z + Math.cos(ang) * stepDist;
+        const stepY = this.resolveNpcStepY(nx, curY, nz);
+        if (stepY !== null) {
+          chosenX = nx;
+          chosenZ = nz;
+          chosenY = stepY;
+          chosenAngle = ang;
+          if (off !== 0) {
+            n.steerAngle = off;
+            n.steerTimer = 0.9;
+          }
+          break;
+        }
+      }
+    }
+
+    if (chosenY === null) {
+      // Blocked on all forward/side angles (e.g. closed vault door or wall): seek nearby 2-block doorway!
+      n.stuckCount++;
+      const doorGoal = this.findNearbyDoorway(n.position, curY, 8);
+      if (doorGoal && doorGoal.distanceTo(n.position) > 0.7 && n.stuckCount < 4) {
         n.targetPos.copy(doorGoal);
       } else {
         n.waitTimer = 0;
+        n.steerAngle = 0;
+        n.stuckCount = 0;
       }
       this.resetLimbPose(n);
       return;
     }
 
-    n.position.set(nx, nextY, nz);
-    n.yaw = Math.atan2(dx, dz);
-    n.mesh.position.set(nx, nextY, nz);
+    n.stuckCount = 0;
+    n.position.set(chosenX, chosenY, chosenZ);
+    n.yaw = chosenAngle;
+    n.mesh.position.set(chosenX, chosenY, chosenZ);
     // STRICTLY UPRIGHT (+Y): ONLY rotate around Y!
     n.mesh.rotation.set(0, n.yaw, 0);
 
@@ -2144,7 +2636,12 @@ export class KrassmanEngine {
         const nx = a.position.x + (dx / len) * a.meta.speed * dt;
         const nz = a.position.z + (dz / len) * a.meta.speed * dt;
         const sy = this.world.getSurfaceY(nx, nz);
-        if (this.world.isLiquid(nx, sy - 1, nz) || Math.abs(sy - a.position.y) > 1.5 || this.world.getBlock(nx, sy, nz) === BlockId.Fence) {
+        if (
+          this.isAnyVaultDoorBlocking(nx, sy, nz, 0.45, 1.3) ||
+          this.world.isLiquid(nx, sy - 1, nz) ||
+          Math.abs(sy - a.position.y) > 1.5 ||
+          this.world.getBlock(nx, sy, nz) === BlockId.Fence
+        ) {
           a.waitTimer = 0;
           continue;
         }
@@ -2161,6 +2658,44 @@ export class KrassmanEngine {
     }
   }
 
+  private isPlacementAreaClear(item: HotbarItem, base: THREE.Vector3, rotSteps: 0 | 1 | 2 | 3): boolean {
+    const bx = Math.floor(base.x);
+    const by = Math.floor(base.y);
+    const bz = Math.floor(base.z);
+
+    if (item.kind === 'furniture') {
+      if (this.world.isSolid(bx, by, bz)) return false;
+      const distPlayer = Math.hypot(bx + 0.5 - this.playerPos.x, bz + 0.5 - this.playerPos.z);
+      if (distPlayer < 0.65 && Math.abs(by - this.playerPos.y) < 1.5) return false;
+      return true;
+    }
+
+    if (item.kind === 'structure') {
+      const fp = getStructureFootprint(item.id as StructureId);
+      const rot = (rx: number, rz: number): [number, number] => {
+        if (rotSteps === 1) return [rz, -rx];
+        if (rotSteps === 2) return [-rx, -rz];
+        if (rotSteps === 3) return [-rz, rx];
+        return [rx, rz];
+      };
+      // Lightweight sample across footprint ground/mid levels to indicate clear vs blocked at 60 FPS
+      const stepX = Math.max(1, Math.floor((fp.maxX - fp.minX) / 4));
+      const stepZ = Math.max(1, Math.floor((fp.maxZ - fp.minZ) / 4));
+      let blockedCount = 0;
+      for (let rx = fp.minX; rx <= fp.maxX; rx += stepX) {
+        for (let rz = fp.minZ; rz <= fp.maxZ; rz += stepZ) {
+          const [tx, tz] = rot(rx, rz);
+          if (this.world.isSolid(bx + tx, by + 1, bz + tz)) {
+            blockedCount++;
+            if (blockedCount >= 3) return false;
+          }
+        }
+      }
+      return true;
+    }
+    return true;
+  }
+
   private updateCameraAndHighlight() {
     if (this.activeVehicle) {
       const v = this.activeVehicle;
@@ -2170,6 +2705,7 @@ export class KrassmanEngine {
       this.camera.position.copy(v.position).add(behind);
       this.camera.lookAt(v.position.x, v.position.y + 1.2, v.position.z);
       this.highlightBox.visible = false;
+      this.ghostPreview.hide();
       return;
     }
 
@@ -2186,12 +2722,31 @@ export class KrassmanEngine {
     this.camera.rotation.y = this.yaw;
     this.camera.rotation.x = this.pitch;
 
-    const hit = this.world.raycast(this.camera.position, this.getLookDirection(), 8.5, false);
+    const dir = this.getLookDirection();
+    const hit = this.world.raycast(this.camera.position, dir, 8.5, false);
     if (hit) {
       this.highlightBox.visible = true;
       this.highlightBox.position.set(hit.blockPos.x + 0.5, hit.blockPos.y + 0.5, hit.blockPos.z + 0.5);
     } else {
       this.highlightBox.visible = false;
+    }
+
+    // Real-time semi-transparent Ghost Preview for Furniture, Consoles & Complete Buildings!
+    const held = this.hotbar[this.activeSlot];
+    if (held && (held.kind === 'furniture' || held.kind === 'structure')) {
+      const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      let targetPos: THREE.Vector3;
+      if (hit) {
+        targetPos = hit.placePos.clone();
+      } else {
+        const dist = held.kind === 'structure' ? 8 : 3;
+        const p = this.playerPos.clone().addScaledVector(forward, dist);
+        targetPos = new THREE.Vector3(Math.floor(p.x), this.world.getSurfaceY(p.x, p.z), Math.floor(p.z));
+      }
+      const clear = this.isPlacementAreaClear(held, targetPos, this.placementRotationSteps);
+      this.ghostPreview.update(held, targetPos, this.placementRotationSteps, clear);
+    } else {
+      this.ghostPreview.hide();
     }
   }
 
@@ -2223,12 +2778,14 @@ export class KrassmanEngine {
       nearVehicle: this.activeVehicle ? null : this.findNearestVehicle(7.5),
       screenFlashAlpha: this.nukes.screenFlashAlpha,
       armor: { ...this.armor },
+      placementRotationDeg: this.placementRotationSteps * 90,
     });
   }
 
   public dispose() {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
+    this.ghostPreview.dispose();
     this.renderer.dispose();
   }
 }

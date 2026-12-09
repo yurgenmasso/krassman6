@@ -17,6 +17,7 @@ export class AtmosphericSky {
   private clouds: THREE.Group;
   private rain: THREE.Points;
   private rainPositions: Float32Array;
+  private rainInitialized = false;
 
   public currentSkyColor = new THREE.Color(0x60a5fa);
 
@@ -94,8 +95,15 @@ export class AtmosphericSky {
 
   /**
    * timeOfDay: 0.0..0.5 = Exact 3-min Day, 0.5..1.0 = Exact 3-min Night
+   * getHighestSolidY(x, z): returns top Y of highest rain-blocking block at column (x, z).
    */
-  public update(dt: number, timeOfDay: number, playerPos: THREE.Vector3, raining: boolean): number {
+  public update(
+    dt: number,
+    timeOfDay: number,
+    playerPos: THREE.Vector3,
+    raining: boolean,
+    getHighestSolidY?: (x: number, z: number) => number
+  ): number {
     this.group.position.set(playerPos.x, 0, playerPos.z);
 
     // Orbit angle: 0 at sunrise (time=0), PI/2 at noon (0.25), PI at sunset (0.5), 3PI/2 at midnight (0.75)
@@ -130,23 +138,63 @@ export class AtmosphericSky {
       if (c.position.x > 85) c.position.x = -85;
     }
 
-    // Rain update
+    // Rain update with true per-column roof & wall occlusion (60 FPS Android-safe)
     this.rain.visible = raining;
     if (raining) {
-      this.rain.position.set(0, playerPos.y, 0);
+      // Keep rain in world-Y space (group X/Z follows player; Y stays world-aligned!)
+      this.rain.position.set(0, 0, 0);
       const attr = this.rain.geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr = attr.array as Float32Array;
+      const px = playerPos.x;
+      const py = playerPos.y;
+      const pz = playerPos.z;
+      const fallStep = 24 * dt;
+
       for (let i = 0; i < arr.length; i += 3) {
-        arr[i + 1] -= 24 * dt;
-        if (arr[i + 1] < -3) {
-          arr[i] = (Math.random() - 0.5) * 36;
-          arr[i + 1] = 17 + Math.random() * 4;
-          arr[i + 2] = (Math.random() - 0.5) * 36;
+        if (!this.rainInitialized) {
+          const lx = (Math.random() - 0.5) * 36;
+          const lz = (Math.random() - 0.5) * 36;
+          const roofY = getHighestSolidY ? getHighestSolidY(px + lx, pz + lz) : py - 3;
+          const minY = roofY + 0.3;
+          const maxY = Math.max(py + 20, roofY + 14);
+          arr[i] = lx;
+          arr[i + 1] = minY + Math.random() * Math.max(4, maxY - minY);
+          arr[i + 2] = lz;
+          continue;
+        }
+
+        const wx = px + arr[i];
+        const wz = pz + arr[i + 2];
+        const nextY = arr[i + 1] - fallStep;
+        const roofY = getHighestSolidY ? getHighestSolidY(wx, wz) : py - 3;
+
+        // Strictly recycle upon impacting roof top (y <= highestSolidY + 0.15)
+        // or if the drop entered a taller wall/building column as the player moved!
+        if (nextY <= roofY + 0.15 || nextY < py - 4) {
+          const lx = (Math.random() - 0.5) * 36;
+          const lz = (Math.random() - 0.5) * 36;
+          const newRoofY = getHighestSolidY ? getHighestSolidY(px + lx, pz + lz) : py - 3;
+          const spawnBase = Math.max(py + 16, newRoofY + 2.5);
+          arr[i] = lx;
+          arr[i + 1] = spawnBase + Math.random() * 7;
+          arr[i + 2] = lz;
+        } else {
+          arr[i + 1] = nextY;
         }
       }
+      this.rainInitialized = true;
       attr.needsUpdate = true;
+    } else {
+      this.rainInitialized = false;
     }
 
     return dayFactor;
+  }
+
+  /**
+   * Diagnostic helper: returns current raindrop local/world positions for verification.
+   */
+  public getRainPositions(): Float32Array {
+    return this.rainPositions;
   }
 }

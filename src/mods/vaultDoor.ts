@@ -4,35 +4,55 @@ import { PlacedVaultDoorRecord } from '../types';
 export interface LiveVaultDoor {
   record: PlacedVaultDoorRecord;
   group: THREE.Group;
-  retractStage: THREE.Group; // Stage 1: recedes inward (-Z)
-  gearPivot: THREE.Group;    // Stage 2: rolls & translates right (+X)
+  retractStage: THREE.Group;   // Stage 1: recedes inward (-Z)
+  gearPivot: THREE.Group;      // Stage 2: rolls & translates right (+X)
   pistonCarriage: THREE.Group; // Horizontal carriage along guide rail
-  pistonRod: THREE.Mesh;     // Articulated hydraulic piston rod connecting carriage to door
-  openProgress: number;      // 0 = sealed closed, 1 = fully open
+  pistonRod: THREE.Mesh;       // Articulated hydraulic piston rod connecting carriage to door
+  openProgress: number;        // 0 = sealed closed, 1 = fully open
   readonly blocksRadiation: boolean;
   readonly blocksShockwave: boolean;
 }
 
 /**
- * Generates a crisp, 100% upright, high-contrast Vault Number texture.
+ * Generates a crisp, 100% upright Vault Number emblem inside a bright yellow circle.
  */
 function createVaultNumberTexture(vaultNum: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 128;
   c.height = 128;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#1e293b';
+
+  // Dark steel outer background
+  ctx.fillStyle = '#334155';
   ctx.fillRect(0, 0, 128, 128);
-  ctx.strokeStyle = '#eab308';
-  ctx.lineWidth = 10;
+
+  // Outer dark metallic rim
+  ctx.fillStyle = '#1e293b';
   ctx.beginPath();
-  ctx.arc(64, 64, 54, 0, Math.PI * 2);
-  ctx.stroke();
+  ctx.arc(64, 64, 60, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Bright yellow central circle
   ctx.fillStyle = '#facc15';
-  ctx.font = 'bold 46px monospace';
+  ctx.beginPath();
+  ctx.arc(64, 64, 52, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Subtle inner gold ring accent
+  ctx.strokeStyle = '#ca8a04';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(64, 64, 46, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Crisp 100% upright dark vault number centered inside the yellow circle
+  const label = String(vaultNum);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = label.length >= 3 ? '900 44px monospace' : '900 52px monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(String(vaultNum), 64, 66);
+  ctx.fillText(label, 64, 66);
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
@@ -41,10 +61,11 @@ function createVaultNumberTexture(vaultNum: number): THREE.CanvasTexture {
 
 /**
  * Fallout-inspired Surface Armored Gear Vault Door (Iron & Lead):
- * - Fits flush into a 3x3 surface wall/rock opening with zero gaps or floating parts.
- * - Numbered emblem is ALWAYS 100% upright & legible (using front/back Plane/Circle geometry).
- * - Visible articulated hydraulic piston arm & rail mechanism pulls the door inward (-Z)
- *   and slides/rolls it to the right (+X) when opening (and reverses on close).
+ * - Measures and fits EXACTLY inside a 3x3 block opening (width = 3.0, height = 3.0, depth = 1.0)
+ *   flush with the gray entrance wall (zero gaps, zero protruding box).
+ * - Upright Vault number inside a yellow circle dead-center on BOTH front (+Z) and back (-Z).
+ * - Articulated hydraulic piston arm & rail behind the wall pulls the door inward (-Z)
+ *   and rolls it cleanly to the right (+X) on open (and reverses to sealed flush on close).
  */
 export function createVaultDoor(record: PlacedVaultDoorRecord): LiveVaultDoor {
   const group = new THREE.Group();
@@ -54,105 +75,78 @@ export function createVaultDoor(record: PlacedVaultDoorRecord): LiveVaultDoor {
   const frameMat = new THREE.MeshBasicMaterial({ color: 0x334155 });
   const trimMat = new THREE.MeshBasicMaterial({ color: 0x1e293b });
   const steelMat = new THREE.MeshBasicMaterial({ color: 0x64748b });
+  const discMat = new THREE.MeshBasicMaterial({ color: 0x475569 });
   const yellowMat = new THREE.MeshBasicMaterial({ color: 0xeab308 });
   const chromeMat = new THREE.MeshBasicMaterial({ color: 0xcbd5e1 });
 
-  // Heavy Iron & Lead flush outer frame (embedded cleanly into surrounding 3x3 wall opening)
-  const leftPillar = new THREE.Mesh(new THREE.BoxGeometry(0.65, 3.2, 1.15), frameMat);
-  leftPillar.position.set(-1.72, 1.6, 0);
-  const rightPillar = new THREE.Mesh(new THREE.BoxGeometry(0.65, 3.2, 1.15), frameMat);
-  rightPillar.position.set(1.72, 1.6, 0);
-  const topBeam = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.65, 1.18), frameMat);
-  topBeam.position.set(0, 3.25, 0);
-  const bottomThreshold = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.16, 1.18), trimMat);
-  bottomThreshold.position.set(0, 0.08, 0);
-  group.add(leftPillar, rightPillar, topBeam, bottomThreshold);
+  // Exact 3x3 flush armored steel frame embedded inside [-1.5, +1.5] x [0, 3.0] x [-0.5, +0.5]
+  const leftJamb = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.0, 1.02), frameMat);
+  leftJamb.position.set(-1.44, 1.5, 0);
+  const rightJamb = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.0, 1.02), frameMat);
+  rightJamb.position.set(1.44, 1.5, 0);
+  const topHeader = new THREE.Mesh(new THREE.BoxGeometry(3.04, 0.18, 1.02), frameMat);
+  topHeader.position.set(0, 2.93, 0);
+  const bottomSill = new THREE.Mesh(new THREE.BoxGeometry(3.04, 0.1, 1.02), trimMat);
+  bottomSill.position.set(0, 0.05, 0);
+  group.add(leftJamb, rightJamb, topHeader, bottomSill);
 
-  // Overhead Vault Number Sign (upright planes on BOTH front +Z and back -Z)
-  const numTex = createVaultNumberTexture(record.vaultNumber || 111);
-  const signPlaneMat = new THREE.MeshBasicMaterial({ map: numTex });
-  const signHousing = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.78, 1.24), trimMat);
-  signHousing.position.set(0, 3.3, 0);
-  const frontSign = new THREE.Mesh(new THREE.PlaneGeometry(0.96, 0.68), signPlaneMat);
-  frontSign.position.set(0, 3.3, 0.63);
-  const backSign = new THREE.Mesh(new THREE.PlaneGeometry(0.96, 0.68), signPlaneMat);
-  backSign.position.set(0, 3.3, -0.63);
-  backSign.rotation.y = Math.PI;
-  group.add(signHousing, frontSign, backSign);
-
-  // Visible Horizontal Guide Rail mounted behind the frame (carries the hydraulic arm)
-  const guideRail = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.24, 0.24), trimMat);
-  guideRail.position.set(1.2, 1.55, -1.35);
-  const railAccent = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.08, 0.26), yellowMat);
-  railAccent.position.set(1.2, 1.55, -1.35);
+  // Horizontal Guide Rail behind the portal wall (inside vestibule)
+  const guideRail = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.2, 0.2), trimMat);
+  guideRail.position.set(1.25, 1.5, -1.28);
+  const railAccent = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.07, 0.22), yellowMat);
+  railAccent.position.set(1.25, 1.5, -1.28);
   group.add(guideRail, railAccent);
 
   // Articulated Hydraulic Carriage + Piston Arm Mechanism
   const pistonCarriage = new THREE.Group();
-  pistonCarriage.position.set(0, 1.55, -1.35);
+  pistonCarriage.position.set(0, 1.5, -1.28);
 
-  // Heavy hydraulic motor block riding on the rail
-  const motorBlock = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.62, 0.52), steelMat);
-  const motorStripe = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.14, 0.54), yellowMat);
-  motorStripe.position.y = 0.16;
-  // Hydraulic cylinder sleeve pointing forward (+Z) toward the vault door
-  const cylinderSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.65, 12), trimMat);
+  const motorBlock = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.56, 0.46), steelMat);
+  const motorStripe = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.12, 0.48), yellowMat);
+  motorStripe.position.y = 0.14;
+  const cylinderSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.58, 12), trimMat);
   cylinderSleeve.rotation.x = Math.PI / 2;
-  cylinderSleeve.position.set(0, 0, 0.35);
-  // Chrome telescoping piston rod extending from cylinder to door back hub
-  const pistonRod = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 1.0, 10), chromeMat);
+  cylinderSleeve.position.set(0, 0, 0.3);
+  const pistonRod = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.0, 10), chromeMat);
   pistonRod.rotation.x = Math.PI / 2;
-  pistonRod.position.set(0, 0, 0.72);
-  // Articulated elbow/coupler bracket
-  const coupler = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.22, 0.24), yellowMat);
-  coupler.position.set(0, 0, 0.08);
+  pistonRod.position.set(0, 0, 0.68);
+  const coupler = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.2, 0.22), yellowMat);
+  coupler.position.set(0, 0, 0.06);
   pistonCarriage.add(motorBlock, motorStripe, cylinderSleeve, pistonRod, coupler);
   group.add(pistonCarriage);
 
-  // Retract & Roll Door Assembly
+  // Exact 3x3 Circular Armored Gear Door Assembly (centered at y = 1.50, diameter = 2.98)
   const retractStage = new THREE.Group();
-  retractStage.position.set(0, 1.55, 0);
+  retractStage.position.set(0, 1.5, 0);
 
   const gearPivot = new THREE.Group();
 
-  // Main circular Iron/Lead armored cylinder
-  const disc = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.48, 1.48, 0.52, 24),
-    new THREE.MeshBasicMaterial({ color: 0x475569 })
-  );
+  // Main circular armored disc (radius 1.30 -> diameter 2.60, flush thickness 0.72 inside 1.0-block wall)
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.3, 0.72, 24), discMat);
   disc.rotation.x = Math.PI / 2;
   gearPivot.add(disc);
 
-  // Yellow Vault trim ring
-  const ring = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.18, 1.18, 0.55, 24),
-    yellowMat
-  );
-  ring.rotation.x = Math.PI / 2;
-  gearPivot.add(ring);
+  // Subtle recessed metallic ring around the central yellow circle
+  const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.96, 0.96, 0.76, 24), trimMat);
+  bezel.rotation.x = Math.PI / 2;
+  gearPivot.add(bezel);
 
-  // Dark metallic hub body
-  const hubBody = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.84, 0.84, 0.6, 20),
-    trimMat
-  );
-  hubBody.rotation.x = Math.PI / 2;
-  gearPivot.add(hubBody);
-
-  // 100% UPRIGHT Numbered Emblem Circles on BOTH Front (+Z) and Back (-Z)!
-  const frontEmblem = new THREE.Mesh(new THREE.CircleGeometry(0.78, 24), signPlaneMat);
-  frontEmblem.position.set(0, 0, 0.31);
-  const backEmblem = new THREE.Mesh(new THREE.CircleGeometry(0.78, 24), signPlaneMat);
-  backEmblem.position.set(0, 0, -0.31);
+  // 100% UPRIGHT Vault Number inside Yellow Circle on BOTH front (+Z) and back (-Z)
+  const numTex = createVaultNumberTexture(record.vaultNumber || 111);
+  const emblemMat = new THREE.MeshBasicMaterial({ map: numTex });
+  const frontEmblem = new THREE.Mesh(new THREE.CircleGeometry(0.86, 24), emblemMat);
+  frontEmblem.position.set(0, 0, 0.39);
+  const backEmblem = new THREE.Mesh(new THREE.CircleGeometry(0.86, 24), emblemMat);
+  backEmblem.position.set(0, 0, -0.39);
   backEmblem.rotation.y = Math.PI;
   gearPivot.add(frontEmblem, backEmblem);
 
-  // 10 beveled gear cogs around perimeter
-  const toothGeo = new THREE.BoxGeometry(0.38, 0.34, 0.48);
+  // 10 beveled gear cogs reaching radius 1.48 (full gear diameter = 2.96 -> exact 3x3 block fit!)
+  const toothGeo = new THREE.BoxGeometry(0.28, 0.26, 0.62);
   for (let i = 0; i < 10; i++) {
     const a = (i / 10) * Math.PI * 2;
     const tooth = new THREE.Mesh(toothGeo, steelMat);
-    tooth.position.set(Math.cos(a) * 1.54, Math.sin(a) * 1.54, 0);
+    tooth.position.set(Math.cos(a) * 1.34, Math.sin(a) * 1.34, 0);
     tooth.rotation.z = a;
     gearPivot.add(tooth);
   }
@@ -179,22 +173,21 @@ function applyVaultDoorTransform(door: LiveVaultDoor) {
   const p = door.openProgress;
   // Phase 1 (0 -> 0.35): Hydraulic arm retracts door backward inward (-Z)
   const retractT = Math.min(1, p / 0.35);
-  // Phase 2 (0.35 -> 1.0): Carriage slides & door rolls right (+X)
+  // Phase 2 (0.35 -> 1.0): Carriage slides & door rolls right (+X) into side pocket
   const rollT = p <= 0.35 ? 0 : (p - 0.35) / 0.65;
 
-  const doorZ = -retractT * 0.88;
-  const slideX = rollT * 2.85;
+  const doorZ = -retractT * 0.86;
+  const slideX = rollT * 2.95;
 
   door.retractStage.position.z = doorZ;
   door.gearPivot.position.x = slideX;
-  // Keep number 100% upright when closed (rollT = 0); gently roll while sliding open
+  // Strictly upright (0 rad) when sealed; smoothly rolls while sliding open
   door.gearPivot.rotation.z = -rollT * Math.PI * 1.15;
 
-  // Move hydraulic carriage in sync with door's +X slide and retract piston rod length!
   door.pistonCarriage.position.x = slideX;
-  const rodLen = Math.max(0.22, 1.12 - retractT * 0.85);
+  const rodLen = Math.max(0.2, 1.04 - retractT * 0.8);
   door.pistonRod.scale.y = rodLen;
-  door.pistonRod.position.z = 0.25 + rodLen * 0.5;
+  door.pistonRod.position.z = 0.22 + rodLen * 0.5;
 }
 
 export function updateVaultDoor(door: LiveVaultDoor, dt: number) {
@@ -206,4 +199,34 @@ export function updateVaultDoor(door: LiveVaultDoor, dt: number) {
     door.openProgress = Math.max(0, Math.min(1, door.openProgress + dir * dt * 0.85));
   }
   applyVaultDoorTransform(door);
+}
+
+/**
+ * Returns true if the Vault Door is NOT fully open (closed or still moving)
+ * and the entity cylinder at (x, y..y+entityHeight, z) with given radius intersects the 3x3 doorway.
+ */
+export function isBlockedByVaultDoor(
+  door: LiveVaultDoor,
+  x: number,
+  y: number,
+  z: number,
+  radius = 0.3,
+  entityHeight = 1.7
+): boolean {
+  // Only passable when fully open!
+  if (door.openProgress >= 0.94 && door.record.open) return false;
+
+  const dyTop = y + entityHeight;
+  if (dyTop <= door.record.y + 0.02 || y >= door.record.y + 3.02) return false;
+
+  // Transform world (x, z) into door local space (inverse rotation by -rotY)
+  const dx = x - door.record.x;
+  const dz = z - door.record.z;
+  const cos = Math.cos(door.record.rotY);
+  const sin = Math.sin(door.record.rotY);
+  const lx = dx * cos - dz * sin;
+  const lz = dx * sin + dz * cos;
+
+  // Solid 3x3 doorway barrier (width 3.0 -> [-1.5, +1.5], depth 1.0 -> [-0.5, +0.5])
+  return Math.abs(lx) <= 1.52 + radius && Math.abs(lz) <= 0.54 + radius;
 }

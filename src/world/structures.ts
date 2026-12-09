@@ -8,6 +8,17 @@ export interface StructureMeta {
   hint: string;
 }
 
+export interface StructureFootprint {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  /** Local front direction unit vector (default [0, 1] = +Z) */
+  frontZ: number;
+}
+
 export const STRUCTURE_CATALOG: Record<StructureId, StructureMeta> = {
   edificio_ciudad_azul: {
     id: 'edificio_ciudad_azul',
@@ -21,7 +32,7 @@ export const STRUCTURE_CATALOG: Record<StructureId, StructureMeta> = {
     name: 'Edificio Terracota',
     icon: '🏢',
     category: 'edificio',
-    hint: 'Edificio residencial cálido de 3 pisos en L',
+    hint: 'Edificio residencial cálido de 3 pisos',
   },
   edificio_ciudad_blanco: {
     id: 'edificio_ciudad_blanco',
@@ -30,12 +41,61 @@ export const STRUCTURE_CATALOG: Record<StructureId, StructureMeta> = {
     category: 'edificio',
     hint: 'Edificio moderno blanco ancho con ventanales',
   },
+  hospital: {
+    id: 'hospital',
+    name: 'Hospital Central',
+    icon: '🏥',
+    category: 'edificio',
+    hint: 'Clínica moderna blanca con cruz roja, recepción, camas y cofre médico',
+  },
+  estacion_policia: {
+    id: 'estacion_policia',
+    name: 'Estación Policía / Bomberos',
+    icon: '🚓',
+    category: 'edificio',
+    hint: 'Cuartel azul y rojo con garaje, sirena, consola de mando y armería',
+  },
+  supermercado: {
+    id: 'supermercado',
+    name: 'Supermercado',
+    icon: '🛒',
+    category: 'edificio',
+    hint: 'Tienda amplia con toldo naranja/amarillo, ventanales y cajas',
+  },
+  torre_apartamentos: {
+    id: 'torre_apartamentos',
+    name: 'Torre de Apartamentos',
+    icon: '🏬',
+    category: 'edificio',
+    hint: 'Torre residencial morada y gris de 5 pisos amueblada con consolas',
+  },
+  base_militar: {
+    id: 'base_militar',
+    name: 'Base Militar',
+    icon: '🎖️',
+    category: 'edificio',
+    hint: 'Fuerte táctico verde/gris con torre de vigilancia, consolas y guardias',
+  },
+  gasolinera: {
+    id: 'gasolinera',
+    name: 'Gasolinera',
+    icon: '⛽',
+    category: 'edificio',
+    hint: 'Marquesina roja/amarilla con surtidores de combustible y tienda',
+  },
+  bodega_industrial: {
+    id: 'bodega_industrial',
+    name: 'Bodega Industrial',
+    icon: '🏭',
+    category: 'edificio',
+    hint: 'Nave industrial gris y naranja con cofres, mesas y acceso amplio',
+  },
   casa_comun: {
     id: 'casa_comun',
     name: 'Casa Común',
     icon: '🏠',
     category: 'edificio',
-    hint: 'Casa completa con puerta, cama y mesa',
+    hint: 'Casa completa con puerta, cama, mesa y cofre',
   },
   granja_animales: {
     id: 'granja_animales',
@@ -70,21 +130,21 @@ export const STRUCTURE_CATALOG: Record<StructureId, StructureMeta> = {
     name: 'Puerta de Refugio',
     icon: '⚙️',
     category: 'refugio',
-    hint: 'Compuerta numerada (retrocede hacia atrás y rueda a la derecha)',
+    hint: 'Compuerta 3×3 blindada con consola derecha y cierre hermético',
   },
   refugio_subterraneo: {
     id: 'refugio_subterraneo',
     name: 'Refugio Subterráneo Fallout',
     icon: '🛡️',
     category: 'refugio',
-    hint: 'Gran búnker subterráneo numerado con salas de hierro/plomo anti-radiación',
+    hint: 'Búnker subterráneo numerado con puerta 3×3, escalera despejada y salas de plomo',
   },
   refugio_abandonado: {
     id: 'refugio_abandonado',
     name: 'Refugio Abandonado',
     icon: '🏚️',
     category: 'refugio',
-    hint: 'Búnker oxidado y dañado explorable',
+    hint: 'Búnker oxidado y dañado explorable con cofre',
   },
   sala_pasillo: {
     id: 'sala_pasillo',
@@ -118,7 +178,102 @@ export const STRUCTURE_CATALOG: Record<StructureId, StructureMeta> = {
 
 export const STRUCTURE_LIST: StructureMeta[] = Object.values(STRUCTURE_CATALOG);
 
-const VAULT_NUMBERS = [111, 101, 81, 76, 13, 21, 33, 88, 95, 108];
+/**
+ * Exact official Vault numbers list (selected deterministically by seed with no neighboring repeats).
+ */
+export const OFFICIAL_VAULT_NUMBERS: readonly number[] = [
+  1, 2, 3, 4, 5, 7, 10, 11, 12, 13, 15, 18, 20, 21, 22, 24, 26, 30, 31, 32,
+  33, 34, 40, 41, 42, 43, 45, 50, 54, 55, 57, 61, 64, 65, 68, 69, 73, 76, 79,
+  81, 82, 84, 88, 89, 93, 95, 99, 100, 101, 104, 106, 110, 111, 114, 115, 118,
+  120,
+];
+
+function getSeededVaultOrder(seed: number): number[] {
+  const arr = [...OFFICIAL_VAULT_NUMBERS];
+  let s = ((Math.abs(Math.floor(seed)) ^ 0x5bd1e995) >>> 0) || 1337;
+  for (let i = arr.length - 1; i > 0; i--) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    const j = s % (i + 1);
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+/**
+ * Picks a deterministic Vault number from OFFICIAL_VAULT_NUMBERS based on seed & coordinates,
+ * guaranteeing neighboring vault sectors never repeat the same number.
+ */
+export function pickVaultNumber(
+  bx: number,
+  bz: number,
+  seed: number,
+  excludeNearby?: Set<number>
+): number {
+  const order = getSeededVaultOrder(seed);
+  const n = order.length; // 57 = 3 * 19; strides 1 and 11 are coprime with 57 -> zero repeats in 5x5 sector neighborhood!
+  const sx = Math.floor(bx / 128);
+  const sz = Math.floor(bz / 128);
+  const localJitter = Math.abs(Math.floor(bx / 16) * 5 + Math.floor(bz / 16) * 13);
+  const baseIdx = (((sx * 1 + sz * 11 + (excludeNearby ? localJitter : 0)) % n) + n) % n;
+
+  if (!excludeNearby || excludeNearby.size === 0) {
+    return order[baseIdx];
+  }
+  for (let offset = 0; offset < n; offset++) {
+    const candidate = order[(baseIdx + offset) % n];
+    if (!excludeNearby.has(candidate)) return candidate;
+  }
+  return order[baseIdx];
+}
+
+export function getStructureFootprint(id: StructureId): StructureFootprint {
+  switch (id) {
+    case 'arbol_manzana':
+      return { minX: -2, maxX: 2, minY: 0, maxY: 5, minZ: -2, maxZ: 2, frontZ: 1 };
+    case 'casa_comun':
+      return { minX: -3, maxX: 3, minY: 0, maxY: 5, minZ: -3, maxZ: 3, frontZ: 1 };
+    case 'edificio_ciudad_azul':
+      return { minX: -4, maxX: 4, minY: 0, maxY: 15, minZ: -4, maxZ: 4, frontZ: 1 };
+    case 'edificio_ciudad_terr':
+      return { minX: -4, maxX: 4, minY: 0, maxY: 11, minZ: -3, maxZ: 3, frontZ: 1 };
+    case 'edificio_ciudad_blanco':
+      return { minX: -5, maxX: 5, minY: 0, maxY: 7, minZ: -4, maxZ: 4, frontZ: 1 };
+    case 'hospital':
+      return { minX: -6, maxX: 6, minY: 0, maxY: 9, minZ: -4, maxZ: 4, frontZ: 1 };
+    case 'estacion_policia':
+      return { minX: -6, maxX: 6, minY: 0, maxY: 7, minZ: -4, maxZ: 4, frontZ: 1 };
+    case 'supermercado':
+      return { minX: -6, maxX: 6, minY: 0, maxY: 5, minZ: -5, maxZ: 5, frontZ: 1 };
+    case 'torre_apartamentos':
+      return { minX: -4, maxX: 4, minY: 0, maxY: 19, minZ: -4, maxZ: 4, frontZ: 1 };
+    case 'base_militar':
+      return { minX: -6, maxX: 6, minY: 0, maxY: 9, minZ: -6, maxZ: 6, frontZ: 1 };
+    case 'gasolinera':
+      return { minX: -6, maxX: 6, minY: 0, maxY: 5, minZ: -5, maxZ: 5, frontZ: 1 };
+    case 'bodega_industrial':
+      return { minX: -6, maxX: 6, minY: 0, maxY: 7, minZ: -5, maxZ: 5, frontZ: 1 };
+    case 'granja_animales':
+      return { minX: -5, maxX: 5, minY: 0, maxY: 2, minZ: -5, maxZ: 5, frontZ: 1 };
+    case 'estacion_petrolifera':
+      return { minX: -4, maxX: 4, minY: 0, maxY: 9, minZ: -4, maxZ: 4, frontZ: 1 };
+    case 'silo_nuclear':
+      return { minX: -3, maxX: 3, minY: 0, maxY: 2, minZ: -3, maxZ: 4, frontZ: 1 };
+    case 'puerta_refugio':
+      return { minX: -3, maxX: 4, minY: 0, maxY: 4, minZ: -2, maxZ: 2, frontZ: 1 };
+    case 'refugio_subterraneo':
+      return { minX: -3, maxX: 4, minY: 0, maxY: 4, minZ: 6, maxZ: 11, frontZ: 1 };
+    case 'refugio_abandonado':
+      return { minX: -4, maxX: 4, minY: 0, maxY: 3, minZ: -4, maxZ: 5, frontZ: 1 };
+    case 'sala_pasillo':
+      return { minX: -2, maxX: 2, minY: 0, maxY: 3, minZ: -3, maxZ: 3, frontZ: 1 };
+    case 'sala_control':
+    case 'sala_dormitorio':
+    case 'sala_generador':
+      return { minX: -3, maxX: 3, minY: 0, maxY: 3, minZ: -3, maxZ: 3, frontZ: 1 };
+  }
+}
 
 export interface StructurePlacementResult {
   furnitureToAdd: Array<{ type: FurnitureId; x: number; y: number; z: number; rotY: number }>;
@@ -135,7 +290,9 @@ export function stampStructure(
   oy: number,
   oz: number,
   setBlock: SetBlockFn,
-  seedHint = 111
+  seedHint = 111,
+  rotSteps: 0 | 1 | 2 | 3 = 0,
+  excludeVaultNumbers?: Set<number>
 ): StructurePlacementResult {
   const res: StructurePlacementResult = {
     furnitureToAdd: [],
@@ -146,24 +303,89 @@ export function stampStructure(
   const bx = Math.floor(ox);
   const by = Math.floor(oy);
   const bz = Math.floor(oz);
-  const vaultNum = VAULT_NUMBERS[Math.abs(bx + bz + seedHint) % VAULT_NUMBERS.length];
+  const steps = (((rotSteps % 4) + 4) % 4) as 0 | 1 | 2 | 3;
+  const rotRad = steps * (Math.PI / 2);
 
-  const fillBox = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, b: BlockId) => {
-    for (let x = x0; x <= x1; x++)
-      for (let y = y0; y <= y1; y++)
-        for (let z = z0; z <= z1; z++)
-          setBlock(bx + x, by + y, bz + z, b);
+  // Exact 90-degree rotation matching Three.js rotation.y = rotRad around pivot (bx + 0.5, bz + 0.5)
+  const rotInt = (rx: number, rz: number): [number, number] => {
+    if (steps === 1) return [rz, -rx];
+    if (steps === 2) return [-rx, -rz];
+    if (steps === 3) return [-rz, rx];
+    return [rx, rz];
   };
 
+  const rotFloat = (fx: number, fz: number): [number, number] => {
+    if (steps === 1) return [fz, -fx];
+    if (steps === 2) return [-fx, -fz];
+    if (steps === 3) return [-fz, fx];
+    return [fx, fz];
+  };
+
+  const put = (rx: number, ry: number, rz: number, b: BlockId) => {
+    const [tx, tz] = rotInt(rx, rz);
+    setBlock(bx + tx, by + ry, bz + tz, b);
+  };
+
+  const fillBox = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, b: BlockId) => {
+    const minX = Math.min(x0, x1);
+    const maxX = Math.max(x0, x1);
+    const minY = Math.min(y0, y1);
+    const maxY = Math.max(y0, y1);
+    const minZ = Math.min(z0, z1);
+    const maxZ = Math.max(z0, z1);
+    for (let x = minX; x <= maxX; x++) {
+      for (let y = minY; y <= maxY; y++) {
+        for (let z = minZ; z <= maxZ; z++) {
+          put(x, y, z, b);
+        }
+      }
+    }
+  };
+
+  // Local float offsets (fx, fz) are relative to block center (bx + 0.5, bz + 0.5)
+  const addFurniture = (type: FurnitureId, fx: number, fy: number, fz: number, localRotY = 0) => {
+    const [tx, tz] = rotFloat(fx, fz);
+    res.furnitureToAdd.push({
+      type,
+      x: bx + 0.5 + tx,
+      y: by + fy,
+      z: bz + 0.5 + tz,
+      rotY: localRotY + rotRad,
+    });
+  };
+
+  const addVaultDoor = (vaultNumber: number, fx: number, fy: number, fz: number, localRotY = 0) => {
+    const [tx, tz] = rotFloat(fx, fz);
+    res.vaultDoorsToAdd.push({
+      vaultNumber,
+      x: bx + 0.5 + tx,
+      y: by + fy,
+      z: bz + 0.5 + tz,
+      rotY: localRotY + rotRad,
+    });
+  };
+
+  const addAnimal = (type: AnimalId, fx: number, fy: number, fz: number) => {
+    const [tx, tz] = rotFloat(fx, fz);
+    res.animalsToAdd.push({ type, x: bx + 0.5 + tx, y: by + fy, z: bz + 0.5 + tz });
+  };
+
+  const addNpc = (type: NpcId, fx: number, fy: number, fz: number) => {
+    const [tx, tz] = rotFloat(fx, fz);
+    res.npcsToAdd.push({ type, x: bx + 0.5 + tx, y: by + fy, z: bz + 0.5 + tz });
+  };
+
+  const vaultNum = pickVaultNumber(bx, bz, seedHint, excludeVaultNumbers);
+
   if (id === 'arbol_manzana') {
-    for (let i = 0; i < 4; i++) setBlock(bx, by + i, bz, BlockId.Wood);
+    for (let i = 0; i < 4; i++) put(0, i, 0, BlockId.Wood);
     for (let dx = -2; dx <= 2; dx++) {
       for (let dz = -2; dz <= 2; dz++) {
         for (let dy = 3; dy <= 5; dy++) {
           if (Math.abs(dx) === 2 && Math.abs(dz) === 2) continue;
           if (dy === 5 && (Math.abs(dx) > 1 || Math.abs(dz) > 1)) continue;
           if (dx === 0 && dz === 0 && dy === 3) continue;
-          setBlock(bx + dx, by + dy, bz + dz, BlockId.AppleLeaves);
+          put(dx, dy, dz, BlockId.AppleLeaves);
         }
       }
     }
@@ -176,15 +398,14 @@ export function stampStructure(
     fillBox(-2, 0, -2, 2, 2, 2, BlockId.Air);
     fillBox(-3, 4, -3, 3, 4, 3, BlockId.Brick);
     fillBox(-2, 5, -2, 2, 5, 2, BlockId.Brick);
-    setBlock(bx, by, bz + 3, BlockId.DoorClosed);
-    setBlock(bx, by + 1, bz + 3, BlockId.DoorClosedTop);
-    setBlock(bx - 2, by + 1, bz + 3, BlockId.Glass);
-    setBlock(bx + 2, by + 1, bz + 3, BlockId.Glass);
-    setBlock(bx, by + 3, bz, BlockId.TorchBlock);
-    res.furnitureToAdd.push(
-      { type: 'cama', x: bx - 1.5, y: by, z: bz - 1.2, rotY: 0 },
-      { type: 'mesa', x: bx + 1.5, y: by, z: bz - 1.2, rotY: 0 }
-    );
+    put(0, 0, 3, BlockId.DoorClosed);
+    put(0, 1, 3, BlockId.DoorClosedTop);
+    put(-2, 1, 3, BlockId.Glass);
+    put(2, 1, 3, BlockId.Glass);
+    put(0, 3, 0, BlockId.TorchBlock);
+    addFurniture('cama', -1.5, 0, -1.2, 0);
+    addFurniture('mesa', 1.5, 0, -1.2, 0);
+    addFurniture('cofre', 1.5, 0, 1.2, Math.PI);
     return res;
   }
 
@@ -206,55 +427,305 @@ export function stampStructure(
       const fy = f * 4;
       fillBox(-(rx - 1), fy, -(rz - 1), rx - 1, fy + 2, rz - 1, BlockId.Air);
       for (let w = -(rx - 2); w <= rx - 2; w += 2) {
-        setBlock(bx + w, by + fy + 1, bz + rz, BlockId.Glass);
-        setBlock(bx + w, by + fy + 1, bz - rz, BlockId.Glass);
+        put(w, fy + 1, rz, BlockId.Glass);
+        put(w, fy + 1, -rz, BlockId.Glass);
       }
-      setBlock(bx, by + fy + 3, bz, BlockId.TorchBlock);
+      put(0, fy + 3, 0, BlockId.TorchBlock);
     }
-    setBlock(bx, by, bz + rz, BlockId.DoorClosed);
-    setBlock(bx, by + 1, bz + rz, BlockId.DoorClosedTop);
-    res.furnitureToAdd.push(
-      { type: 'cama', x: bx - 2, y: by, z: bz - 1.5, rotY: 0 },
-      { type: 'sofa', x: bx + 1.5, y: by, z: bz - 1.5, rotY: 0 },
-      { type: 'consola_videojuegos', x: bx + 1.5, y: by, z: bz + 1.2, rotY: Math.PI }
-    );
+    put(0, 0, rz, BlockId.DoorClosed);
+    put(0, 1, rz, BlockId.DoorClosedTop);
+    addFurniture('cama', -2, 0, -1.5, 0);
+    addFurniture('sofa', 1.5, 0, -1.5, 0);
+    addFurniture('consola_videojuegos', 1.5, 0, 1.2, Math.PI);
+    return res;
+  }
+
+  // === 7 NEW COMPLETE BUILDINGS (2.2.0) ===
+
+  if (id === 'hospital') {
+    // 2-story modern white/light-gray concrete hospital with iconic Red Cross on facade
+    fillBox(-6, -1, -4, 6, -1, 4, BlockId.ConcreteLightGray);
+    fillBox(-6, 0, -4, 6, 8, 4, BlockId.ConcreteWhite);
+    // Roof parapet trim
+    fillBox(-6, 9, -4, 6, 9, 4, BlockId.ConcreteRed);
+    fillBox(-5, 9, -3, 5, 9, 3, BlockId.ConcreteLightGray);
+    // Floor 1 & 2 interiors
+    fillBox(-5, 0, -3, 5, 3, 3, BlockId.Air);
+    fillBox(-5, 4, -3, 5, 4, 3, BlockId.ConcreteLightGray);
+    fillBox(-5, 5, -3, 5, 7, 3, BlockId.Air);
+    // Double glass entrance + wide lobby windows
+    put(0, 0, 4, BlockId.DoorClosed);
+    put(0, 1, 4, BlockId.DoorClosedTop);
+    put(-1, 0, 4, BlockId.DoorClosed);
+    put(-1, 1, 4, BlockId.DoorClosedTop);
+    for (const wx of [-4, -3, 2, 3, 4]) {
+      put(wx, 1, 4, BlockId.Glass);
+      put(wx, 2, 4, BlockId.Glass);
+      put(wx, 6, 4, BlockId.Glass);
+      put(wx, 1, -4, BlockId.Glass);
+      put(wx, 6, -4, BlockId.Glass);
+    }
+    // Red Medical Cross on upper facade (y = 5..7, x = -1..1)
+    put(0, 5, 4, BlockId.ConcreteRed);
+    put(0, 6, 4, BlockId.ConcreteRed);
+    put(0, 7, 4, BlockId.ConcreteRed);
+    put(-1, 6, 4, BlockId.ConcreteRed);
+    put(1, 6, 4, BlockId.ConcreteRed);
+    // Interior lighting
+    put(-3, 3, 0, BlockId.TorchBlock);
+    put(3, 3, 0, BlockId.TorchBlock);
+    put(0, 7, 0, BlockId.TorchBlock);
+    // Medical beds, reception desk, medical chest
+    addFurniture('cama', -4, 0, -1.8, 0);
+    addFurniture('cama', -2, 0, -1.8, 0);
+    addFurniture('cama', 4, 0, -1.8, 0);
+    addFurniture('escritorio', 1, 0, -1.5, 0);
+    addFurniture('cofre', 4, 0, 1.5, Math.PI);
+    return res;
+  }
+
+  if (id === 'estacion_policia') {
+    // Dual Police (Blue) & Fire (Red) Emergency Station with garage bay & siren beacon
+    fillBox(-6, -1, -4, 6, -1, 4, BlockId.Asphalt);
+    fillBox(-6, 0, -4, 0, 6, 4, BlockId.ConcreteBlue);
+    fillBox(1, 0, -4, 6, 6, 4, BlockId.ConcreteRed);
+    // White horizontal trim stripe
+    fillBox(-6, 4, -4, 6, 4, 4, BlockId.ConcreteWhite);
+    // Hollow interior
+    fillBox(-5, 0, -3, 5, 3, 3, BlockId.Air);
+    fillBox(-5, 4, -3, 5, 4, 3, BlockId.ConcreteLightGray);
+    fillBox(-5, 5, -3, 5, 5, 3, BlockId.Air);
+    // Police entrance + Fire garage wide open doorway (3x3)
+    put(-3, 0, 4, BlockId.DoorClosed);
+    put(-3, 1, 4, BlockId.DoorClosedTop);
+    fillBox(2, 0, 4, 4, 2, 4, BlockId.Air);
+    // Front & side windows
+    for (const wx of [-5, -1]) {
+      put(wx, 1, 4, BlockId.Glass);
+      put(wx, 2, 4, BlockId.Glass);
+    }
+    put(-3, 5, 4, BlockId.Glass);
+    put(3, 5, 4, BlockId.Glass);
+    // Rooftop blue/red beacon lights
+    put(-2, 7, 2, BlockId.ConcreteLightBlue);
+    put(2, 7, 2, BlockId.ConcreteRed);
+    put(0, 7, 2, BlockId.TorchBlock);
+    // Interior lights
+    put(-3, 3, 0, BlockId.TorchBlock);
+    put(3, 3, 0, BlockId.TorchBlock);
+    addFurniture('consola_control', -4, 0, -2, 0);
+    addFurniture('escritorio', -1, 0, -2, 0);
+    addFurniture('cofre', 4.5, 0, -2, 0);
+    addFurniture('cama', -4, 0, 1.5, Math.PI);
+    return res;
+  }
+
+  if (id === 'supermercado') {
+    // Wide colorful supermarket with orange/yellow striped awning & glass storefront
+    fillBox(-6, -1, -5, 6, -1, 5, BlockId.ConcreteLightGray);
+    fillBox(-6, 0, -5, 6, 4, 5, BlockId.ConcreteWhite);
+    fillBox(-5, 0, -4, 5, 3, 4, BlockId.Air);
+    // Roof accent in bright orange & yellow
+    fillBox(-6, 5, -5, 6, 5, 5, BlockId.ConcreteOrange);
+    fillBox(-5, 5, -4, 5, 5, 4, BlockId.ConcreteYellow);
+    // Striped front awning at z = 5, y = 3
+    for (let x = -6; x <= 6; x++) {
+      put(x, 3, 5, x % 2 === 0 ? BlockId.ConcreteOrange : BlockId.ConcreteYellow);
+    }
+    // Wide glass storefront + double door
+    for (let x = -5; x <= 5; x++) {
+      if (x === 0 || x === -1) {
+        put(x, 0, 5, BlockId.DoorClosed);
+        put(x, 1, 5, BlockId.DoorClosedTop);
+      } else {
+        put(x, 1, 5, BlockId.Glass);
+        put(x, 2, 5, BlockId.Glass);
+      }
+    }
+    // Interior shelves (colored concrete aisles)
+    fillBox(-4, 0, -3, -4, 1, 1, BlockId.ConcreteLime);
+    fillBox(4, 0, -3, 4, 1, 1, BlockId.ConcreteCyan);
+    put(-2, 3, 0, BlockId.TorchBlock);
+    put(2, 3, 0, BlockId.TorchBlock);
+    // Checkout desks & supply chests
+    addFurniture('mesa', -2, 0, 2.5, 0);
+    addFurniture('mesa', 2, 0, 2.5, 0);
+    addFurniture('cofre', -2, 0, -3, 0);
+    addFurniture('cofre', 2, 0, -3, 0);
+    return res;
+  }
+
+  if (id === 'torre_apartamentos') {
+    // 5-story purple & light-gray residential tower with balconies
+    fillBox(-4, -1, -4, 4, -1, 4, BlockId.Asphalt);
+    fillBox(-4, 0, -4, 4, 19, 4, BlockId.ConcreteLightGray);
+    for (let f = 0; f < 5; f++) {
+      const fy = f * 4;
+      // Purple accent band at each floor slab
+      for (let x = -4; x <= 4; x++) {
+        put(x, fy + 3, 4, BlockId.ConcretePurple);
+        put(x, fy + 3, -4, BlockId.ConcretePurple);
+      }
+      for (let z = -4; z <= 4; z++) {
+        put(-4, fy + 3, z, BlockId.ConcretePurple);
+        put(4, fy + 3, z, BlockId.ConcretePurple);
+      }
+      fillBox(-3, fy, -3, 3, fy + 2, 3, BlockId.Air);
+      for (const wx of [-2, 0, 2]) {
+        if (f > 0 || wx !== 0) {
+          put(wx, fy + 1, 4, BlockId.Glass);
+          put(wx, fy + 2, 4, BlockId.Glass);
+        }
+        put(wx, fy + 1, -4, BlockId.Glass);
+      }
+      put(0, fy + 3, 0, BlockId.TorchBlock);
+    }
+    put(0, 0, 4, BlockId.DoorClosed);
+    put(0, 1, 4, BlockId.DoorClosedTop);
+    addFurniture('cama', -2.2, 0, -2, 0);
+    addFurniture('sofa', 2, 0, -2, 0);
+    addFurniture('televisor', 2, 0, 1.5, Math.PI);
+    addFurniture('cofre', -2.2, 0, 1.5, Math.PI);
+    return res;
+  }
+
+  if (id === 'base_militar') {
+    // Fortified green & dark-gray military base with battlements, watchtower & guards
+    fillBox(-6, -1, -6, 6, -1, 6, BlockId.Asphalt);
+    // Reinforced perimeter walls
+    fillBox(-6, 0, -6, 6, 3, 6, BlockId.ConcreteGreen);
+    fillBox(-5, 0, -5, 5, 3, 5, BlockId.Air);
+    // Battlements on top of walls
+    for (let x = -6; x <= 6; x += 2) {
+      put(x, 4, -6, BlockId.ConcreteGray);
+      put(x, 4, 6, BlockId.ConcreteGray);
+    }
+    for (let z = -6; z <= 6; z += 2) {
+      put(-6, 4, z, BlockId.ConcreteGray);
+      put(6, 4, z, BlockId.ConcreteGray);
+    }
+    // Wide main gate opening
+    fillBox(-1, 0, 6, 1, 2, 6, BlockId.Air);
+    // Command bunker inside (back-left)
+    fillBox(-5, 0, -5, 0, 4, 0, BlockId.ConcreteGray);
+    fillBox(-4, 0, -4, -1, 2, -1, BlockId.Air);
+    put(-2, 0, 0, BlockId.DoorClosed);
+    put(-2, 1, 0, BlockId.DoorClosedTop);
+    put(-3, 1, 0, BlockId.Glass);
+    put(-2, 3, -2, BlockId.TorchBlock);
+    // Watchtower on back-right corner
+    fillBox(2, 0, -5, 5, 8, -2, BlockId.ConcreteGray);
+    fillBox(3, 0, -4, 4, 7, -3, BlockId.Air);
+    put(3, 7, -2, BlockId.Glass);
+    put(4, 7, -2, BlockId.Glass);
+    put(3, 9, -3, BlockId.TorchBlock);
+    // Tactical furniture + 2 allied soldiers
+    addFurniture('consola_control', -3, 0, -3.5, 0);
+    addFurniture('cofre', -1.5, 0, -3.5, 0);
+    addFurniture('cama', -3.8, 0, -1.5, Math.PI / 2);
+    addFurniture('mesa_ingenieria', 3, 0, 2, 0);
+    addNpc('militar_moderno', -2.5, 0, 4);
+    addNpc('militar_moderno', 2.5, 0, 4);
+    return res;
+  }
+
+  if (id === 'gasolinera') {
+    // Classic Red & Yellow Canopy Gas Station with 2 pump islands & convenience shop
+    fillBox(-6, -1, -5, 6, -1, 5, BlockId.Asphalt);
+    // Forecourt canopy supported by 4 white concrete pillars (z = 1..5)
+    fillBox(-6, 4, 0, 6, 4, 5, BlockId.ConcreteRed);
+    fillBox(-6, 5, 0, 6, 5, 5, BlockId.ConcreteYellow);
+    for (const px of [-5, 5]) {
+      for (const pz of [1, 4]) {
+        for (let y = 0; y <= 3; y++) put(px, y, pz, BlockId.ConcreteWhite);
+      }
+    }
+    // 2 Fuel Pump Islands
+    for (const ix of [-2, 2]) {
+      put(ix, 0, 2, BlockId.ConcreteGray);
+      put(ix, 0, 3, BlockId.ConcreteGray);
+      put(ix, 1, 2, BlockId.ConcreteRed);
+      put(ix, 1, 3, BlockId.ConcreteYellow);
+    }
+    put(0, 3, 2, BlockId.TorchBlock);
+    // Back Convenience Shop (z = -5..-1)
+    fillBox(-5, 0, -5, 5, 3, -1, BlockId.ConcreteWhite);
+    fillBox(-4, 0, -4, 4, 2, -2, BlockId.Air);
+    fillBox(-5, 4, -5, 5, 4, -1, BlockId.ConcreteRed);
+    put(0, 0, -1, BlockId.DoorClosed);
+    put(0, 1, -1, BlockId.DoorClosedTop);
+    for (const wx of [-3, -2, 2, 3]) put(wx, 1, -1, BlockId.Glass);
+    put(0, 3, -3, BlockId.TorchBlock);
+    addFurniture('escritorio', -2.5, 0, -3.2, 0);
+    addFurniture('cofre', 2.5, 0, -3.2, 0);
+    return res;
+  }
+
+  if (id === 'bodega_industrial') {
+    // Large dark-gray & orange industrial warehouse with stepped roof, crates/chests & workbench
+    fillBox(-6, -1, -5, 6, -1, 5, BlockId.ConcreteGray);
+    fillBox(-6, 0, -5, 6, 5, 5, BlockId.ConcreteGray);
+    fillBox(-5, 0, -4, 5, 4, 4, BlockId.Air);
+    // Orange industrial safety stripe around exterior
+    for (let x = -6; x <= 6; x++) {
+      put(x, 3, 5, BlockId.ConcreteOrange);
+      put(x, 3, -5, BlockId.ConcreteOrange);
+    }
+    for (let z = -5; z <= 5; z++) {
+      put(-6, 3, z, BlockId.ConcreteOrange);
+      put(6, 3, z, BlockId.ConcreteOrange);
+    }
+    // Stepped arched metal roof
+    fillBox(-5, 6, -4, 5, 6, 4, BlockId.ConcreteBlack);
+    fillBox(-3, 7, -3, 3, 7, 3, BlockId.ConcreteLightGray);
+    // Wide 3x3 loading bay opening on front (+Z)
+    fillBox(-1, 0, 5, 1, 2, 5, BlockId.Air);
+    // Clerestory industrial windows
+    for (const wx of [-4, -2, 2, 4]) {
+      put(wx, 4, 5, BlockId.Glass);
+      put(wx, 4, -5, BlockId.Glass);
+    }
+    put(-3, 5, 0, BlockId.TorchBlock);
+    put(3, 5, 0, BlockId.TorchBlock);
+    // Storage chests & crafting stations
+    addFurniture('cofre', -4, 0, -3, 0);
+    addFurniture('cofre', -2, 0, -3, 0);
+    addFurniture('cofre', 2, 0, -3, 0);
+    addFurniture('mesa_trabajo', 4, 0, -2, -Math.PI / 2);
+    addFurniture('mesa_ingenieria', 4, 0, 1, -Math.PI / 2);
     return res;
   }
 
   if (id === 'granja_animales') {
-    // Fenced paddock + irrigated crop rows with all 5 crops!
     fillBox(-5, -1, -5, 5, -1, 5, BlockId.Grass);
     for (let x = -5; x <= 5; x++) {
-      setBlock(bx + x, by, bz - 5, BlockId.Fence);
-      setBlock(bx + x, by, bz + 5, BlockId.Fence);
+      put(x, 0, -5, BlockId.Fence);
+      put(x, 0, 5, BlockId.Fence);
     }
     for (let z = -5; z <= 5; z++) {
-      setBlock(bx - 5, by, bz + z, BlockId.Fence);
-      setBlock(bx + 5, by, bz + z, BlockId.Fence);
+      put(-5, 0, z, BlockId.Fence);
+      put(5, 0, z, BlockId.Fence);
     }
-    setBlock(bx, by, bz + 5, BlockId.DoorOpen); // 2-block gate
-    setBlock(bx, by + 1, bz + 5, BlockId.DoorOpenTop);
+    put(0, 0, 5, BlockId.DoorOpen);
+    put(0, 1, 5, BlockId.DoorOpenTop);
 
-    // Crop garden side (x = 1..4)
     for (let z = -3; z <= 3; z++) {
-      setBlock(bx + 2, by - 1, bz + z, BlockId.Water);
-      setBlock(bx + 1, by - 1, bz + z, BlockId.Farmland);
-      setBlock(bx + 3, by - 1, bz + z, BlockId.Farmland);
-      setBlock(bx + 4, by - 1, bz + z, BlockId.Farmland);
+      put(2, -1, z, BlockId.Water);
+      put(1, -1, z, BlockId.Farmland);
+      put(3, -1, z, BlockId.Farmland);
+      put(4, -1, z, BlockId.Farmland);
     }
-    setBlock(bx + 1, by, bz - 2, BlockId.CropWheat3);
-    setBlock(bx + 1, by, bz - 1, BlockId.CropWheat2);
-    setBlock(bx + 1, by, bz + 0, BlockId.CropBeet3);
-    setBlock(bx + 1, by, bz + 1, BlockId.CropCarrot3);
-    setBlock(bx + 3, by, bz - 1, BlockId.CropMelon3);
-    setBlock(bx + 3, by, bz + 1, BlockId.CropPumpkin3);
+    put(1, 0, -2, BlockId.CropWheat3);
+    put(1, 0, -1, BlockId.CropWheat2);
+    put(1, 0, 0, BlockId.CropBeet3);
+    put(1, 0, 1, BlockId.CropCarrot3);
+    put(3, 0, -1, BlockId.CropMelon3);
+    put(3, 0, 1, BlockId.CropPumpkin3);
 
-    res.animalsToAdd.push(
-      { type: 'vaca', x: bx - 2.5, y: by, z: bz - 2 },
-      { type: 'oveja', x: bx - 2.5, y: by, z: bz + 1.5 },
-      { type: 'cerdo', x: bx - 1, y: by, z: bz - 0.5 },
-      { type: 'gallina', x: bx - 3.5, y: by, z: bz + 0.5 }
-    );
+    addAnimal('vaca', -2.5, 0, -2);
+    addAnimal('oveja', -2.5, 0, 1.5);
+    addAnimal('cerdo', -1, 0, -0.5);
+    addAnimal('gallina', -3.5, 0, 0.5);
     return res;
   }
 
@@ -263,181 +734,197 @@ export function stampStructure(
     fillBox(-3, 0, -3, 0, 3, 0, BlockId.IronBlock);
     fillBox(-2, 0, -2, -1, 2, -1, BlockId.Oil);
     for (let y = 0; y <= 8; y++) {
-      setBlock(bx + 2, by + y, bz - 2, BlockId.LeadBlock);
-      setBlock(bx + 4, by + y, bz - 2, BlockId.LeadBlock);
-      setBlock(bx + 2, by + y, bz, BlockId.LeadBlock);
-      setBlock(bx + 4, by + y, bz, BlockId.LeadBlock);
+      put(2, y, -2, BlockId.LeadBlock);
+      put(4, y, -2, BlockId.LeadBlock);
+      put(2, y, 0, BlockId.LeadBlock);
+      put(4, y, 0, BlockId.LeadBlock);
     }
     fillBox(2, 8, -2, 4, 8, 0, BlockId.GoldBlock);
     fillBox(0, 2, -1, 2, 2, -1, BlockId.VaultWall);
-    setBlock(bx + 3, by + 9, bz - 1, BlockId.TorchBlock);
-    res.furnitureToAdd.push({ type: 'consola_control', x: bx - 2, y: by, z: bz + 2.5, rotY: 0 });
+    put(3, 9, -1, BlockId.TorchBlock);
+    addFurniture('consola_control', -2, 0, 2.5, 0);
     return res;
   }
 
   if (id === 'silo_nuclear') {
-    // Underground Nuclear Missile Silo: armored hatch at ground level, deep shaft, ICBM core & Launch Console!
     const depth = Math.min(8, Math.max(4, by - 2));
     fillBox(-3, -depth, -3, 3, 0, 3, BlockId.VaultWall);
     fillBox(-2, -depth + 1, -2, 2, -1, 2, BlockId.Air);
-    // Ground-level Armored Silo Hatch
     fillBox(-1, 0, -1, 1, 0, 1, BlockId.SiloHatch);
-    // Underground Missile body inside shaft
     for (let y = -depth + 1; y <= -2; y++) {
-      setBlock(bx, by + y, bz, y === -2 ? BlockId.NukeBomb : BlockId.IronBlock);
+      put(0, y, 0, y === -2 ? BlockId.NukeBomb : BlockId.IronBlock);
     }
-    setBlock(bx - 2, by - 2, bz - 2, BlockId.TorchBlock);
-    // Launch Control Console right beside the hatch!
-    res.furnitureToAdd.push({ type: 'consola_silo', x: bx, y: by + 1, z: bz + 3.2, rotY: 0 });
+    put(-2, -2, -2, BlockId.TorchBlock);
+    addFurniture('consola_silo', 0, 1, 3.2, 0);
     return res;
   }
 
   if (id === 'puerta_refugio') {
-    fillBox(-3, -1, 0, 3, 4, 0, BlockId.VaultWall);
+    // Gray entrance wall with exact 3x3 opening [-1..1] x [0..2], right-side ground console!
+    fillBox(-3, -1, -2, 4, -1, 2, BlockId.VaultFloor);
+    fillBox(-3, 0, 0, 4, 4, 0, BlockId.VaultWall);
     fillBox(-1, 0, 0, 1, 2, 0, BlockId.Air);
-    res.vaultDoorsToAdd.push({ vaultNumber: vaultNum, x: bx + 0.5, y: by, z: bz + 0.5, rotY: 0 });
-    res.furnitureToAdd.push(
-      { type: 'consola_control', x: bx - 2.3, y: by, z: bz + 1.8, rotY: 0 },
-      { type: 'consola_control', x: bx - 2.3, y: by, z: bz - 1.2, rotY: Math.PI }
-    );
+    // Clear front & back space
+    fillBox(-3, 0, 1, 4, 3, 2, BlockId.Air);
+    fillBox(-2, 0, -2, 4, 3, -1, BlockId.Air);
+    addVaultDoor(vaultNum, 0, 0, 0, 0);
+    // Yellow/gray control console RIGHT beside the door (+X = right side facing door) at ground level!
+    addFurniture('consola_control', 2.4, 0, 1.05, 0);
+    // Inside console on left (-X) behind wall
+    addFurniture('consola_control', -2.2, 0, -1.1, Math.PI);
     return res;
   }
 
   if (id === 'refugio_subterraneo') {
-    // Fallout-Style Underground Shelter (2.1.0):
-    // 1. ONLY the Armored Vault Door & flush rock/iron portal appear at surface level (z = 9)
-    // 2. Outside & Inside yellow/gray Control Consoles operate the door (immune to blasts)
-    // 3. Real walkable descending stairwell right behind the surface door down to the underground complex!
+    // Fallout-Style Underground Shelter (2.2.0):
+    // 1. Exact 3x3 flush armored gear Vault Door in gray portal wall (z = 9)
+    // 2. Yellow/gray Control Console located RIGHT beside the door (+X) at ground level
+    // 3. 3-PASS construction: Solid Shell -> Floors/Steps -> EXPLICIT FINAL AIR CARVING PASS
+    //    guaranteeing >= 4 blocks of clear AIR headroom over EVERY stair step & landing!
     const ugY = Math.max(3, by - 6);
     const dy = ugY - by; // e.g. -6
+    const stepsCount = Math.max(1, -dy - 1); // e.g. 5 steps (z = 6..2), descending from y=0 to y=-6
+    const stairEndZ = 6 - stepsCount; // e.g. 1 (bottom landing at z = 1, Reception Hall at z <= 0)
+    const zMax = stairEndZ; // e.g. 1
+    const zMin = stairEndZ - 11; // e.g. -10
 
-    // Flush surface portal wall embedded cleanly into the terrain (NO floating headhouse box!)
-    fillBox(-3, -1, 8, 3, 4, 9, BlockId.VaultWall);
-    // Clean 3x3 doorway opening for the surface Vault Door at z = 9
-    fillBox(-1, 0, 8, 1, 2, 9, BlockId.Air);
-    // Ground apron outside the entrance so the outside console sits flush on solid floor
-    fillBox(-3, -1, 10, 3, -1, 11, BlockId.VaultFloor);
-    // Surface Vault Door embedded flush in the portal wall at z = 9.5
-    res.vaultDoorsToAdd.push({ vaultNumber: vaultNum, x: bx + 0.5, y: by, z: bz + 9.5, rotY: 0 });
-
-    // Small shielded vestibule right behind the surface door (z = 7..8) for the INSIDE console & door slide clearance
-    fillBox(-3, -1, 6, 4, 3, 8, BlockId.VaultWall);
-    fillBox(-2, 0, 7, 3, 2, 8, BlockId.Air);
-    fillBox(-2, -1, 7, 3, -1, 8, BlockId.VaultFloor);
-    setBlock(bx, by + 3, bz + 7, BlockId.TorchBlock);
-
-    // Descending Underground Stairwell (1-block walkable steps going down from z = 6 to z = 6 + dy + 1)
-    const steps = -dy;
-    for (let s = 0; s < steps; s++) {
-      const sy = -s;
-      const sz = 6 - s;
-      // Armored shaft casing
-      fillBox(-2, sy - 2, sz - 1, 2, sy + 3, sz + 1, BlockId.VaultWall);
-      // 3-block headroom for smooth walking by player & units
-      fillBox(-1, sy, sz, 1, sy + 2, sz, BlockId.Air);
-      // Walkable stair step right beneath
-      fillBox(-1, sy - 1, sz, 1, sy - 1, sz, BlockId.Stairs);
+    // --- PASS 1: SOLID ARMORED SHELL ---
+    // Flush surface portal wall at z = 9 (x = -3..4, y = -1..4)
+    fillBox(-3, -1, 9, 4, 4, 9, BlockId.VaultWall);
+    // Shielded vestibule shell right behind portal wall (z = 7..8, x = -3..5, ceiling at y = 4)
+    fillBox(-3, -1, 7, 5, 4, 8, BlockId.VaultWall);
+    // Descending stairwell armored shaft casing (ceiling at standY + 4 so 4 air blocks fit cleanly!)
+    for (let s = 1; s <= stepsCount; s++) {
+      const standY = -s;
+      const sz = 7 - s; // 6, 5, 4, 3, 2
+      fillBox(-2, standY - 2, sz, 2, standY + 4, sz, BlockId.VaultWall);
     }
-    const stairEndZ = 6 - steps; // e.g. 0 when dy = -6
-
-    // Main Underground Vault Complex (z: stairEndZ - 11 .. stairEndZ + 1, x: -8 .. +8)
-    const zMax = stairEndZ + 1;
-    const zMin = stairEndZ - 11;
+    // Main underground Vault complex outer shell (ceiling at dy + 4)
     fillBox(-8, dy - 1, zMin, 8, dy + 4, zMax, BlockId.VaultWall);
-    fillBox(-8, dy - 1, zMin, 8, dy - 1, zMax, BlockId.VaultFloor);
 
-    // Open connection between bottom of stairwell and Central Reception Hall
-    fillBox(-1, dy, stairEndZ, 1, dy + 2, stairEndZ + 1, BlockId.Air);
+    // --- PASS 2: FLOORS & STAIR STEPS ---
+    // Ground apron outside entrance (z = 10..11, x = -3..4)
+    fillBox(-3, -1, 10, 4, -1, 11, BlockId.VaultFloor);
+    // Vestibule floor
+    fillBox(-2, -1, 7, 4, -1, 8, BlockId.VaultFloor);
+    // Underground complex floor
+    fillBox(-7, dy - 1, zMin + 1, 7, dy - 1, zMax, BlockId.VaultFloor);
+    // Walkable stair steps descending 1 block per step (s = 1..stepsCount, z = 6..2)
+    for (let s = 1; s <= stepsCount; s++) {
+      const standY = -s;
+      const sz = 7 - s;
+      fillBox(-1, standY - 1, sz, 1, standY - 1, sz, BlockId.Stairs);
+    }
+    // Solid floor under bottom landing
+    fillBox(-1, dy - 1, stairEndZ - 1, 1, dy - 1, stairEndZ, BlockId.VaultFloor);
 
+    // --- PASS 3: EXPLICIT FINAL AIR CARVING (AFTER ALL WALLS & TERRAIN!) ---
+    // Clear outside entrance apron (no hills, grass, dirt or trees blocking entrance or console!)
+    fillBox(-3, 0, 10, 4, 4, 12, BlockId.Air);
+    // Exact 3x3 doorway opening flush in gray portal wall (x = -1..1, y = 0..2, z = 9)
+    fillBox(-1, 0, 9, 1, 2, 9, BlockId.Air);
+    // Clear vestibule & door-roll pocket (4 blocks tall: y = 0..3)
+    fillBox(-2, 0, 7, 4, 3, 8, BlockId.Air);
+    // Clear top stairwell landing (z = 7, y = 0..3 -> 4 blocks high)
+    fillBox(-1, 0, 7, 1, 3, 7, BlockId.Air);
+    // Clear EVERY stair step with >= 4 FULL BLOCKS OF FREE AIR (y = standY .. standY + 3)!
+    for (let s = 1; s <= stepsCount; s++) {
+      const standY = -s;
+      const sz = 7 - s;
+      fillBox(-1, standY, sz, 1, standY + 3, sz, BlockId.Air);
+    }
+    // Clear bottom stairwell landing connecting into Reception Hall (4 full blocks: dy .. dy + 3)
+    fillBox(-1, dy, stairEndZ - 1, 1, dy + 3, stairEndZ, BlockId.Air);
+
+    // Main Underground Rooms (all 4 blocks tall: dy .. dy + 3)
     // Central Reception Hall
     fillBox(-3, dy, zMax - 6, 3, dy + 3, zMax - 1, BlockId.Air);
-
     // West Wing: Dormitory with Beds
     fillBox(-7, dy, zMax - 6, -4, dy + 3, zMax - 1, BlockId.Air);
-    fillBox(-4, dy, zMax - 4, -4, dy + 2, zMax - 3, BlockId.Air); // doorway
-
-    // East Wing: Control Room with Illuminated Consoles
+    fillBox(-4, dy, zMax - 4, -4, dy + 2, zMax - 3, BlockId.Air);
+    // East Wing: Control Room
     fillBox(4, dy, zMax - 6, 7, dy + 3, zMax - 1, BlockId.Air);
-    fillBox(4, dy, zMax - 4, 4, dy + 2, zMax - 3, BlockId.Air); // doorway
-
+    fillBox(4, dy, zMax - 4, 4, dy + 2, zMax - 3, BlockId.Air);
     // North Wing: Generator Reactor Room
     fillBox(-3, dy, zMin + 1, 3, dy + 3, zMax - 7, BlockId.Air);
-    fillBox(-1, dy, zMax - 7, 1, dy + 2, zMax - 7, BlockId.Air); // corridor doorway
-    setBlock(bx, by + dy, bz + zMin + 3, BlockId.LeadBlock);
-    setBlock(bx, by + dy + 1, bz + zMin + 3, BlockId.TorchBlock);
-    setBlock(bx, by + dy + 2, bz + zMin + 3, BlockId.IronBlock);
+    fillBox(-1, dy, zMax - 7, 1, dy + 2, zMax - 7, BlockId.Air);
 
-    // Vault Ceiling Lights
-    setBlock(bx, by + dy + 3, bz + zMax - 3, BlockId.TorchBlock);
-    setBlock(bx - 6, by + dy + 3, bz + zMax - 3, BlockId.TorchBlock);
-    setBlock(bx + 6, by + dy + 3, bz + zMax - 3, BlockId.TorchBlock);
+    // Reactor core & ceiling lamps (placed cleanly in ceiling layer so headroom stays clear)
+    put(0, dy, zMin + 3, BlockId.LeadBlock);
+    put(0, dy + 1, zMin + 3, BlockId.TorchBlock);
+    put(0, dy + 2, zMin + 3, BlockId.IronBlock);
+    put(0, 4, 7, BlockId.TorchBlock);
+    put(0, dy + 4, zMax - 3, BlockId.TorchBlock);
+    put(-6, dy + 4, zMax - 3, BlockId.TorchBlock);
+    put(6, dy + 4, zMax - 3, BlockId.TorchBlock);
 
-    res.furnitureToAdd.push(
-      // OUTSIDE Vault Control Console (flush on apron next to surface door)
-      { type: 'consola_control', x: bx - 2.4, y: by, z: bz + 10.6, rotY: 0 },
-      // INSIDE Vault Control Console (right behind the surface door)
-      { type: 'consola_control', x: bx - 1.9, y: by, z: bz + 7.6, rotY: Math.PI },
-      // Underground rooms furniture
-      { type: 'cama', x: bx - 6.2, y: by + dy, z: bz + zMax - 5, rotY: 0 },
-      { type: 'cama', x: bx - 6.2, y: by + dy, z: bz + zMax - 2, rotY: Math.PI },
-      { type: 'consola_control', x: bx + 6, y: by + dy, z: bz + zMax - 5, rotY: 0 },
-      { type: 'consola_videojuegos', x: bx + 6, y: by + dy, z: bz + zMax - 2, rotY: Math.PI },
-      { type: 'cofre', x: bx - 2.2, y: by + dy, z: bz + zMin + 2, rotY: 0 }
-    );
-    res.npcsToAdd.push(
-      { type: 'militar_moderno', x: bx + 2.2, y: by, z: bz + 11.2 },
-      { type: 'aldeano_ciudadano', x: bx, y: by + dy, z: bz + zMax - 3 }
-    );
+    // Exact 3x3 Surface Vault Door embedded flush in portal wall at z = 9
+    addVaultDoor(vaultNum, 0, 0, 9, 0);
+
+    // OUTSIDE Vault Control Console located RIGHT beside the door (+X) at ground level!
+    addFurniture('consola_control', 2.4, 0, 10.1, 0);
+    // INSIDE Vault Control Console right behind the door on left side (-X)
+    addFurniture('consola_control', -1.8, 0, 7.6, Math.PI);
+    // Underground rooms furniture
+    addFurniture('cama', -6.2, dy, zMax - 5, 0);
+    addFurniture('cama', -6.2, dy, zMax - 2, Math.PI);
+    addFurniture('consola_control', 6, dy, zMax - 5, 0);
+    addFurniture('consola_videojuegos', 6, dy, zMax - 2, Math.PI);
+    addFurniture('cofre', -2.2, dy, zMin + 2, 0);
+
+    addNpc('militar_moderno', -2.2, 0, 11.2);
+    addNpc('aldeano_ciudadano', 0, dy, zMax - 3);
     return res;
   }
 
   if (id === 'sala_pasillo') {
     fillBox(-2, -1, -3, 2, 3, 3, BlockId.VaultWall);
     fillBox(-1, 0, -3, 1, 2, 3, BlockId.Air);
-    setBlock(bx, by + 3, bz, BlockId.TorchBlock);
+    put(0, 3, 0, BlockId.TorchBlock);
     return res;
   }
 
   if (id === 'sala_control') {
     fillBox(-3, -1, -3, 3, 3, 3, BlockId.VaultWall);
     fillBox(-2, 0, -2, 2, 2, 2, BlockId.Air);
-    setBlock(bx, by, bz + 3, BlockId.Air);
-    setBlock(bx, by + 1, bz + 3, BlockId.Air);
-    setBlock(bx, by + 3, bz, BlockId.TorchBlock);
-    res.furnitureToAdd.push({ type: 'consola_control', x: bx, y: by, z: bz - 1.5, rotY: 0 });
+    put(0, 0, 3, BlockId.Air);
+    put(0, 1, 3, BlockId.Air);
+    put(0, 3, 0, BlockId.TorchBlock);
+    addFurniture('consola_control', 0, 0, -1.5, 0);
     return res;
   }
 
   if (id === 'sala_dormitorio') {
     fillBox(-3, -1, -3, 3, 3, 3, BlockId.VaultWall);
     fillBox(-2, 0, -2, 2, 2, 2, BlockId.Air);
-    setBlock(bx, by, bz + 3, BlockId.Air);
-    setBlock(bx, by + 1, bz + 3, BlockId.Air);
-    setBlock(bx, by + 3, bz, BlockId.TorchBlock);
-    res.furnitureToAdd.push(
-      { type: 'cama', x: bx - 1.4, y: by, z: bz - 1.2, rotY: 0 },
-      { type: 'cama', x: bx + 1.4, y: by, z: bz - 1.2, rotY: 0 }
-    );
+    put(0, 0, 3, BlockId.Air);
+    put(0, 1, 3, BlockId.Air);
+    put(0, 3, 0, BlockId.TorchBlock);
+    addFurniture('cama', -1.4, 0, -1.2, 0);
+    addFurniture('cama', 1.4, 0, -1.2, 0);
     return res;
   }
 
   if (id === 'sala_generador') {
     fillBox(-3, -1, -3, 3, 3, 3, BlockId.VaultWall);
     fillBox(-2, 0, -2, 2, 2, 2, BlockId.Air);
-    setBlock(bx, by, bz + 3, BlockId.Air);
-    setBlock(bx, by + 1, bz + 3, BlockId.Air);
-    setBlock(bx, by, bz, BlockId.LeadBlock);
-    setBlock(bx, by + 1, bz, BlockId.TorchBlock);
+    put(0, 0, 3, BlockId.Air);
+    put(0, 1, 3, BlockId.Air);
+    put(0, 0, 0, BlockId.LeadBlock);
+    put(0, 1, 0, BlockId.TorchBlock);
     return res;
   }
 
   // refugio_abandonado
-  fillBox(-4, -1, -4, 4, 3, 4, BlockId.VaultRusted);
+  fillBox(-4, -1, -4, 4, -1, 5, BlockId.VaultFloor);
+  fillBox(-4, 0, -4, 4, 3, 4, BlockId.VaultRusted);
   fillBox(-3, 0, -3, 3, 2, 3, BlockId.Air);
   fillBox(-1, 0, 4, 1, 2, 4, BlockId.Air);
-  setBlock(bx - 1, by + 3, bz - 1, BlockId.Air);
-  setBlock(bx + 4, by + 1, bz + 1, BlockId.Air);
-  res.vaultDoorsToAdd.push({ vaultNumber: vaultNum, x: bx + 0.5, y: by, z: bz + 4.2, rotY: 0 });
-  res.furnitureToAdd.push({ type: 'cofre', x: bx + 2, y: by, z: bz - 2, rotY: 0 });
+  fillBox(-4, 0, 5, 4, 3, 6, BlockId.Air);
+  put(-1, 3, -1, BlockId.Air);
+  put(4, 1, 1, BlockId.Air);
+  addVaultDoor(vaultNum, 0, 0, 4, 0);
+  addFurniture('consola_control', 2.4, 0, 5.1, 0);
+  addFurniture('cofre', 2, 0, -2, 0);
   return res;
 }

@@ -112,6 +112,39 @@ export const CRAFTING_RECIPES: CraftingRecipe[] = [
     result: { kind: 'furniture', id: 'mesa_ingenieria', name: 'Mesa Ingeniería', icon: '🛠️' },
     resultCount: 1,
   },
+  // === HORMIGÓN DE COLORES (16) ===
+  ...(
+    [
+      [BlockId.ConcreteYellow, 'Hormigón Amarillo', '🟨'],
+      [BlockId.ConcretePurple, 'Hormigón Morado', '🟪'],
+      [BlockId.ConcreteRed, 'Hormigón Rojo', '🟥'],
+      [BlockId.ConcreteOrange, 'Hormigón Naranja', '🟧'],
+      [BlockId.ConcreteWhite, 'Hormigón Blanco', '⬜'],
+      [BlockId.ConcreteBlack, 'Hormigón Negro', '⬛'],
+      [BlockId.ConcreteGray, 'Hormigón Gris', '🪨'],
+      [BlockId.ConcreteLightGray, 'Hormigón Gris Claro', '🌫️'],
+      [BlockId.ConcreteBlue, 'Hormigón Azul', '🟦'],
+      [BlockId.ConcreteLightBlue, 'Hormigón Azul Claro', '🩵'],
+      [BlockId.ConcreteCyan, 'Hormigón Cian', '🧊'],
+      [BlockId.ConcreteGreen, 'Hormigón Verde', '🟩'],
+      [BlockId.ConcreteLime, 'Hormigón Verde Lima', '🟢'],
+      [BlockId.ConcretePink, 'Hormigón Rosa', '🩷'],
+      [BlockId.ConcreteMagenta, 'Hormigón Magenta', '🟣'],
+      [BlockId.ConcreteBrown, 'Hormigón Marrón', '🟫'],
+    ] as Array<[BlockId, string, string]>
+  ).map(([bId, name, icon]): CraftingRecipe => ({
+    id: `rec_concrete_${bId}`,
+    tier: 'basico',
+    name: `${name} (x8)`,
+    icon,
+    description: `Bloque de ${name.toLowerCase()} de alta resistencia para construcción`,
+    ingredients: [
+      { key: `block:${BlockId.Sand}`, label: 'Arena', count: 1 },
+      { key: `block:${BlockId.Stone}`, label: 'Piedra', count: 1 },
+    ],
+    result: { kind: 'block', id: String(bId), name, icon, blockId: bId },
+    resultCount: 8,
+  })),
 
   // === CRAFTEO AVANZADO (Ingeniería / Armería) ===
   {

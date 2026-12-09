@@ -165,7 +165,44 @@ export const BLOCK_CATALOG: Record<BlockId, BlockMeta> = {
   [BlockId.Custom20]: { id: BlockId.Custom20, name: 'Mi Bloque 20', color: '#4ade80' },
   [BlockId.DoorClosedTop]: { id: BlockId.DoorClosedTop, name: 'Puerta (Superior)', color: '#92400e' },
   [BlockId.DoorOpenTop]: { id: BlockId.DoorOpenTop, name: 'Puerta Abierta (Superior)', color: '#b45309', transparent: true, walkThrough: true },
+
+  // 16 Colored Concrete Blocks (Hormigón de Colores)
+  [BlockId.ConcreteYellow]: { id: BlockId.ConcreteYellow, name: 'Hormigón Amarillo', color: '#facc15' },
+  [BlockId.ConcretePurple]: { id: BlockId.ConcretePurple, name: 'Hormigón Morado', color: '#7e22ce' },
+  [BlockId.ConcreteRed]: { id: BlockId.ConcreteRed, name: 'Hormigón Rojo', color: '#dc2626' },
+  [BlockId.ConcreteOrange]: { id: BlockId.ConcreteOrange, name: 'Hormigón Naranja', color: '#f97316' },
+  [BlockId.ConcreteWhite]: { id: BlockId.ConcreteWhite, name: 'Hormigón Blanco', color: '#f8fafc' },
+  [BlockId.ConcreteBlack]: { id: BlockId.ConcreteBlack, name: 'Hormigón Negro', color: '#18181b' },
+  [BlockId.ConcreteGray]: { id: BlockId.ConcreteGray, name: 'Hormigón Gris', color: '#52525b' },
+  [BlockId.ConcreteLightGray]: { id: BlockId.ConcreteLightGray, name: 'Hormigón Gris Claro', color: '#a1a1aa' },
+  [BlockId.ConcreteBlue]: { id: BlockId.ConcreteBlue, name: 'Hormigón Azul', color: '#2563eb' },
+  [BlockId.ConcreteLightBlue]: { id: BlockId.ConcreteLightBlue, name: 'Hormigón Azul Claro', color: '#38bdf8' },
+  [BlockId.ConcreteCyan]: { id: BlockId.ConcreteCyan, name: 'Hormigón Cian', color: '#0891b2' },
+  [BlockId.ConcreteGreen]: { id: BlockId.ConcreteGreen, name: 'Hormigón Verde', color: '#15803d' },
+  [BlockId.ConcreteLime]: { id: BlockId.ConcreteLime, name: 'Hormigón Verde Lima', color: '#84cc16' },
+  [BlockId.ConcretePink]: { id: BlockId.ConcretePink, name: 'Hormigón Rosa', color: '#f472b6' },
+  [BlockId.ConcreteMagenta]: { id: BlockId.ConcreteMagenta, name: 'Hormigón Magenta', color: '#c026d3' },
+  [BlockId.ConcreteBrown]: { id: BlockId.ConcreteBrown, name: 'Hormigón Marrón', color: '#78350f' },
 };
+
+export const CONCRETE_BLOCKS: BlockId[] = [
+  BlockId.ConcreteYellow,
+  BlockId.ConcretePurple,
+  BlockId.ConcreteRed,
+  BlockId.ConcreteOrange,
+  BlockId.ConcreteWhite,
+  BlockId.ConcreteBlack,
+  BlockId.ConcreteGray,
+  BlockId.ConcreteLightGray,
+  BlockId.ConcreteBlue,
+  BlockId.ConcreteLightBlue,
+  BlockId.ConcreteCyan,
+  BlockId.ConcreteGreen,
+  BlockId.ConcreteLime,
+  BlockId.ConcretePink,
+  BlockId.ConcreteMagenta,
+  BlockId.ConcreteBrown,
+];
 
 export const BASIC_BLOCKS: BlockId[] = [
   BlockId.Grass,

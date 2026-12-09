@@ -15,6 +15,7 @@ interface ChunkData {
   cx: number;
   cz: number;
   blocks: Uint8Array;
+  highestSolidY: Uint8Array; // 16x16 cached top Y (by + 1) of highest solid/roof block for 60 FPS rain occlusion
   opaque: THREE.Mesh | null;
   transparent: THREE.Mesh | null;
   emissive: THREE.Mesh | null;
@@ -127,6 +128,22 @@ const BUILDING_DESTRUCTIBLE_BLOCKS = new Set<BlockId>([
   BlockId.DoorClosedTop,
   BlockId.DoorOpen,
   BlockId.DoorOpenTop,
+  BlockId.ConcreteYellow,
+  BlockId.ConcretePurple,
+  BlockId.ConcreteRed,
+  BlockId.ConcreteOrange,
+  BlockId.ConcreteWhite,
+  BlockId.ConcreteBlack,
+  BlockId.ConcreteGray,
+  BlockId.ConcreteLightGray,
+  BlockId.ConcreteBlue,
+  BlockId.ConcreteLightBlue,
+  BlockId.ConcreteCyan,
+  BlockId.ConcreteGreen,
+  BlockId.ConcreteLime,
+  BlockId.ConcretePink,
+  BlockId.ConcreteMagenta,
+  BlockId.ConcreteBrown,
 ]);
 
 export class InfiniteVoxelWorld {
@@ -189,6 +206,7 @@ export class InfiniteVoxelWorld {
         const lx = ((x % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
         const lz = ((z % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
         ch.blocks[this.localIdx(lx, y, lz)] = b;
+        this.updateColumnHeight(ch, lx, lz);
         ch.dirty = true;
       }
       if (BLOCK_CATALOG[b]?.isCrop) {
@@ -276,6 +294,52 @@ export class InfiniteVoxelWorld {
     return BLOCK_CATALOG[b]?.liquid ? b : null;
   }
 
+  private isRainBlockingBlock(b: BlockId): boolean {
+    if (b === BlockId.Air) return false;
+    const meta = BLOCK_CATALOG[b];
+    if (!meta) return true;
+    if (meta.liquid || meta.walkThrough || meta.isCrop) return false;
+    return true;
+  }
+
+  private updateColumnHeight(ch: ChunkData, lx: number, lz: number) {
+    let top = 0;
+    for (let y = WORLD_Y - 1; y >= 0; y--) {
+      const b = ch.blocks[this.localIdx(lx, y, lz)] as BlockId;
+      if (this.isRainBlockingBlock(b)) {
+        top = y + 1;
+        break;
+      }
+    }
+    ch.highestSolidY[lz * CHUNK_SIZE + lx] = top;
+  }
+
+  private recomputeChunkHeightMap(ch: ChunkData) {
+    for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+      for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+        this.updateColumnHeight(ch, lx, lz);
+      }
+    }
+  }
+
+  /**
+   * O(1) cached highest solid/roof Y coordinate (top surface = by + 1) at world column (x, z).
+   * Used for per-column rain occlusion at 60 FPS on Android and NPC roof detection.
+   */
+  public getHighestSolidY(x: number, z: number): number {
+    const ix = Math.floor(x);
+    const iz = Math.floor(z);
+    const cx = Math.floor(ix / CHUNK_SIZE);
+    const cz = Math.floor(iz / CHUNK_SIZE);
+    const ch = this.chunks.get(this.chunkKey(cx, cz));
+    if (!ch) {
+      return this.sampleColumn(ix, iz).height + 1;
+    }
+    const lx = ((ix % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const lz = ((iz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    return ch.highestSolidY[lz * CHUNK_SIZE + lx];
+  }
+
   public getSurfaceY(x: number, z: number): number {
     const ix = Math.floor(x);
     const iz = Math.floor(z);
@@ -326,6 +390,7 @@ export class InfiniteVoxelWorld {
     const idx = this.localIdx(lx, iy, lz);
     if (ch.blocks[idx] === id) return;
     ch.blocks[idx] = id;
+    this.updateColumnHeight(ch, lx, lz);
     ch.dirty = true;
 
     if (lx === 0) this.markDirty(cx - 1, cz);
@@ -470,7 +535,16 @@ export class InfiniteVoxelWorld {
       }
     }
 
-    const ch: ChunkData = { cx, cz, blocks, opaque: null, transparent: null, emissive: null, dirty: true };
+    const ch: ChunkData = {
+      cx,
+      cz,
+      blocks,
+      highestSolidY: new Uint8Array(CHUNK_SIZE * CHUNK_SIZE),
+      opaque: null,
+      transparent: null,
+      emissive: null,
+      dirty: true,
+    };
     this.chunks.set(this.chunkKey(cx, cz), ch);
 
     // Guarantee 1 accessible Apple Tree near spawn (10, -4) so Survival players can harvest apples immediately!
@@ -500,6 +574,8 @@ export class InfiniteVoxelWorld {
         this.applyNuclearToChunk(ch, nh.cx, nh.cy, nh.cz, nh.r1, nh.r2, nh.r3);
       }
     }
+
+    this.recomputeChunkHeightMap(ch);
 
     this.markDirty(cx - 1, cz);
     this.markDirty(cx + 1, cz);
@@ -988,7 +1064,10 @@ export class InfiniteVoxelWorld {
       }
     }
 
-    if (modified) ch.dirty = true;
+    if (modified) {
+      this.recomputeChunkHeightMap(ch);
+      ch.dirty = true;
+    }
   }
 
   public carveSimpleCrater(cx: number, cy: number, cz: number, radius: number) {

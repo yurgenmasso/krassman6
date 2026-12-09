@@ -26,6 +26,7 @@ export class GameHUD {
   private crosshairEl!: HTMLElement;
   private placeBtn!: HTMLButtonElement;
   private breakBtn!: HTMLButtonElement;
+  private rotateBtn!: HTMLButtonElement;
   private sprintBtn!: HTMLButtonElement;
   private nitroBtn!: HTMLButtonElement;
   private dropNukeBtn!: HTMLButtonElement;
@@ -92,7 +93,7 @@ export class GameHUD {
       </div>
 
       <!-- First-Person Equipped Hand -->
-      <div id="fp-hand" class="fixed right-24 sm:right-32 bottom-16 sm:bottom-20 z-10 pointer-events-none transition-transform duration-100"></div>
+      <div id="fp-hand" class="fixed right-28 sm:right-44 bottom-24 sm:bottom-28 z-10 pointer-events-none transition-transform duration-100"></div>
 
       <!-- BOTTOM CONTROLS -->
       <div class="relative z-20 flex items-end justify-between gap-2 pointer-events-none">
@@ -123,7 +124,8 @@ export class GameHUD {
           </div>
 
           <div class="flex items-center gap-1.5">
-            <button id="btn-break" title="Romper / Minar" class="hud-btn w-11 h-9 flex items-center justify-center text-sm text-white">⛏️</button>
+            <button id="btn-rotate" title="Rotar 90° (Tecla R)" class="hidden hud-btn px-2.5 h-9 flex items-center justify-center text-xs font-black text-amber-200 border-amber-300/80 bg-amber-900/50">↻ 90°</button>
+            <button id="btn-break" title="Romper / Quitar" class="hud-btn w-11 h-9 flex items-center justify-center text-sm text-white">⛏️</button>
             <button id="btn-place" title="Usar / Poner / Disparar" class="hud-btn w-11 h-9 flex items-center justify-center text-sm text-white">🧱</button>
           </div>
 
@@ -149,6 +151,7 @@ export class GameHUD {
     this.crosshairEl = this.root.querySelector('#crosshair')!;
     this.placeBtn = this.root.querySelector('#btn-place')!;
     this.breakBtn = this.root.querySelector('#btn-break')!;
+    this.rotateBtn = this.root.querySelector('#btn-rotate')!;
     this.sprintBtn = this.root.querySelector('#btn-sprint')!;
     this.nitroBtn = this.root.querySelector('#btn-nitro')!;
     this.dropNukeBtn = this.root.querySelector('#btn-drop-nuke')!;
@@ -182,6 +185,11 @@ export class GameHUD {
     this.breakBtn.addEventListener('click', () => {
       this.engine.performBreak();
       this.animateHand();
+    });
+
+    this.rotateBtn.addEventListener('click', () => {
+      sfx.unlock();
+      this.engine.rotatePlacement();
     });
 
     this.dropNukeBtn.addEventListener('click', () => {
@@ -308,6 +316,12 @@ export class GameHUD {
     this.firstPersonHand.classList.toggle('hidden', !!inVeh);
     this.placeBtn.classList.toggle('hidden', !!inVeh);
     this.breakBtn.classList.toggle('hidden', !!inVeh);
+
+    const canRotate = !inVeh && (held?.kind === 'structure' || held?.kind === 'furniture');
+    this.rotateBtn.classList.toggle('hidden', !canRotate);
+    if (canRotate) {
+      this.rotateBtn.textContent = `↻ ${snap.placementRotationDeg}°`;
+    }
 
     if (inVeh) {
       this.mountBtn.classList.remove('hidden');
