@@ -122,6 +122,9 @@ export enum BlockId {
   ConcretePink = 108,
   ConcreteMagenta = 109,
   ConcreteBrown = 110,
+  // 2.3.0 Dedicated Crafting Table & City Concrete Road
+  CraftingTable = 111,
+  RoadConcrete = 112,
 }
 
 export type ShotgunId =
@@ -183,11 +186,13 @@ export type FurnitureId =
   | 'mesa_ingenieria';
 
 export type VehicleId =
-  | 'carro_urbano'
-  | 'carro_deportivo'
+  | 'camion_carga'
   | 'avion_nuclear'
-  | 'barco_carga'
-  | 'avion_pasajeros';
+  | 'avion_pasajeros'
+  | 'carro_urbano'
+  | 'bus'
+  | 'carro_deportivo'
+  | 'barco_carga';
 
 export type NukeId = 'tnt' | 'bomba_nuclear' | 'misil_nuclear';
 
@@ -243,18 +248,15 @@ export interface ActiveStatusEffect {
 }
 
 export type InventoryTab =
-  | 'basicos'
-  | 'cultivos'
-  | 'minerales'
-  | 'cubos'
-  | 'armas'
   | 'muebles'
-  | 'vehiculos'
+  | 'bloques'
+  | 'bombas'
+  | 'armas'
   | 'edificios'
-  | 'seres'
+  | 'creador'
+  | 'inventario'
   | 'crafteo_basico'
-  | 'crafteo_avanzado'
-  | 'creador';
+  | 'crafteo_avanzado';
 
 export type ItemKind =
   | 'block'
@@ -349,8 +351,43 @@ export interface ChestSlotEntry {
   count: number;
 }
 
+export interface VaultProtectedBox {
+  vaultId: string;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface PlacedVehicleRecord {
+  id: string;
+  type: VehicleId;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  fuel: number;
+  nukeAmmo: number;
+  cargo?: ChestSlotEntry[];
+}
+
+export interface WorldMeta {
+  id: string;
+  name: string;
+  seedText: string;
+  mode: GameMode;
+  difficulty: Difficulty;
+  daysPlayed: number;
+  updatedAt: number;
+  version: string;
+}
+
 export interface SaveData200 {
-  version: '2.0.0' | '2.1.0' | '2.2.0';
+  version: '2.0.0' | '2.1.0' | '2.2.0' | '2.3.0';
+  worldId?: string;
+  worldName?: string;
   timestamp: number;
   seed: number;
   settings: GameSettings;
@@ -369,6 +406,9 @@ export interface SaveData200 {
   linkedBombs: LinkedBombRecord[];
   furniture: PlacedFurnitureRecord[];
   vaultDoors: PlacedVaultDoorRecord[];
+  vaultBoxes?: VaultProtectedBox[];
+  vehicles?: PlacedVehicleRecord[];
+  chests?: Record<string, ChestSlotEntry[]>;
   npcs: PlacedNpcRecord[];
   animals: PlacedAnimalRecord[];
 }

@@ -183,7 +183,60 @@ export const BLOCK_CATALOG: Record<BlockId, BlockMeta> = {
   [BlockId.ConcretePink]: { id: BlockId.ConcretePink, name: 'Hormigón Rosa', color: '#f472b6' },
   [BlockId.ConcreteMagenta]: { id: BlockId.ConcreteMagenta, name: 'Hormigón Magenta', color: '#c026d3' },
   [BlockId.ConcreteBrown]: { id: BlockId.ConcreteBrown, name: 'Hormigón Marrón', color: '#78350f' },
+  [BlockId.CraftingTable]: { id: BlockId.CraftingTable, name: 'Mesa de Crafteo', color: '#92400e' },
+  [BlockId.RoadConcrete]: { id: BlockId.RoadConcrete, name: 'Carretera Hormigón', color: '#334155' },
 };
+
+/**
+ * Returns realistic Survival break duration in seconds based on block hardness & equipped tool:
+ * - Dirt / Sand / Leaves / Snow / Glass / Crops: ~0.4s
+ * - Wood / Planks / CraftingTable / Doors / Fence: ~1.2s (faster with Axe)
+ * - Stone / Cobble / Brick / Concrete / Asphalt / Road: ~2.2s (faster with Pickaxe)
+ * - Minerals / Iron / Lead / Vault armored walls: ~3.5s (faster with Pickaxe)
+ */
+export function getBlockBreakTime(b: BlockId, equippedToolId?: string): number {
+  const meta = BLOCK_CATALOG[b];
+  if (!meta) return 0.5;
+  if (meta.isLeaf || meta.isCrop || b === BlockId.FlowerRed || b === BlockId.Glass || b === BlockId.TorchBlock) {
+    return 0.35;
+  }
+  if (
+    b === BlockId.Grass ||
+    b === BlockId.IrradiatedGrass ||
+    b === BlockId.Dirt ||
+    b === BlockId.Farmland ||
+    b === BlockId.Sand ||
+    b === BlockId.Snow ||
+    b === BlockId.Ice
+  ) {
+    return 0.42;
+  }
+  if (
+    b === BlockId.Wood ||
+    b === BlockId.PineWood ||
+    b === BlockId.PalmWood ||
+    b === BlockId.Planks ||
+    b === BlockId.CraftingTable ||
+    b === BlockId.Fence ||
+    b === BlockId.DoorClosed ||
+    b === BlockId.DoorClosedTop ||
+    b === BlockId.DoorOpen ||
+    b === BlockId.DoorOpenTop
+  ) {
+    return equippedToolId === 'hacha_hierro' ? 0.55 : 1.2;
+  }
+  if (
+    (b >= BlockId.UraniumOre && b <= BlockId.LeadBlock) ||
+    b === BlockId.VaultWall ||
+    b === BlockId.VaultFloor ||
+    b === BlockId.VaultRusted ||
+    b === BlockId.SiloHatch
+  ) {
+    return equippedToolId === 'pico_hierro' ? 1.35 : 3.5;
+  }
+  // Stone, Cobble, Brick, Stairs, Asphalt, RoadConcrete, all Colored Concrete, Custom blocks
+  return equippedToolId === 'pico_hierro' ? 0.85 : 2.2;
+}
 
 export const CONCRETE_BLOCKS: BlockId[] = [
   BlockId.ConcreteYellow,
@@ -225,6 +278,8 @@ export const BASIC_BLOCKS: BlockId[] = [
   BlockId.Stairs,
   BlockId.TorchBlock,
   BlockId.Asphalt,
+  BlockId.RoadConcrete,
+  BlockId.CraftingTable,
   BlockId.CityCyan,
   BlockId.CityTerracotta,
   BlockId.CityWhite,

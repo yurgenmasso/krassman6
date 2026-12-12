@@ -131,15 +131,16 @@ export function createVaultDoor(record: PlacedVaultDoorRecord): LiveVaultDoor {
   bezel.rotation.x = Math.PI / 2;
   gearPivot.add(bezel);
 
-  // 100% UPRIGHT Vault Number inside Yellow Circle on BOTH front (+Z) and back (-Z)
+  // 100% UPRIGHT Vault Number inside Yellow Circle ONLY on the EXTERIOR (+Z) face!
+  // Interior (-Z) face is clean brushed metallic steel with no number.
   const numTex = createVaultNumberTexture(record.vaultNumber || 111);
   const emblemMat = new THREE.MeshBasicMaterial({ map: numTex });
   const frontEmblem = new THREE.Mesh(new THREE.CircleGeometry(0.86, 24), emblemMat);
   frontEmblem.position.set(0, 0, 0.39);
-  const backEmblem = new THREE.Mesh(new THREE.CircleGeometry(0.86, 24), emblemMat);
-  backEmblem.position.set(0, 0, -0.39);
-  backEmblem.rotation.y = Math.PI;
-  gearPivot.add(frontEmblem, backEmblem);
+  const backCleanPlate = new THREE.Mesh(new THREE.CircleGeometry(0.86, 24), steelMat);
+  backCleanPlate.position.set(0, 0, -0.39);
+  backCleanPlate.rotation.y = Math.PI;
+  gearPivot.add(frontEmblem, backCleanPlate);
 
   // 10 beveled gear cogs reaching radius 1.48 (full gear diameter = 2.96 -> exact 3x3 block fit!)
   const toothGeo = new THREE.BoxGeometry(0.28, 0.26, 0.62);

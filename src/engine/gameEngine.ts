@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import { MAX_CHEST_SLOTS, MAX_CUSTOM_BLOCKS } from '../config/version';
+import {
+  MAX_CHEST_SLOTS,
+  MAX_CUSTOM_BLOCKS,
+  MAX_PLAYER_Y,
+  MAX_STACK_SIZE,
+  TRUCK_CARGO_SLOTS,
+} from '../config/version';
 import {
   ActiveStatusEffect,
   AnimalId,
@@ -26,6 +32,7 @@ import {
   StatusEffectId,
   StructureId,
   ToolId,
+  VaultProtectedBox,
   VehicleId,
 } from '../types';
 import {
@@ -33,6 +40,7 @@ import {
   BUCKET_ITEMS,
   CROP_SEEDS,
   FOOD_ITEMS,
+  getBlockBreakTime,
   SHOTGUN_CATALOG,
   SURVIVAL_EMPTY_HOTBAR,
 } from '../data/catalog';
@@ -41,6 +49,7 @@ import { createVoxelAtlas, VoxelAtlasBundle } from './textures';
 import { AtmosphericSky } from './skySystem';
 import { GhostPreviewManager } from './ghostPreview';
 import { InfiniteVoxelWorld, WATER_LEVEL } from '../world/infiniteWorld';
+import { worldStorage } from '../world/worldStorage';
 import { seedFromString } from '../world/noise';
 import { getStructureFootprint, stampStructure, STRUCTURE_CATALOG } from '../world/structures';
 import { createFurnitureMesh, FURNITURE_CATALOG } from '../mods/furniture';
@@ -51,9 +60,6 @@ import { ANIMAL_CATALOG, createAnimalMesh, LiveAnimal } from '../mods/animals';
 import { createUprightHumanNpc, LiveNpc, NPC_CATALOG } from '../mods/npcs';
 import { sfx } from '../audio/sfx';
 
-const SAVE_KEY = 'krassman_2_2_0_save';
-const LEGACY_SAVE_KEY_210 = 'krassman_2_1_0_save';
-const LEGACY_SAVE_KEY = 'krassman_2_0_0_save';
 const CHESTS_STORAGE_KEY = 'krassman_2_2_0_chests';
 
 function disposeObject3D(obj: THREE.Object3D) {
@@ -91,6 +97,8 @@ export interface EngineSnapshot {
   screenFlashAlpha: number;
   armor: ArmorSet;
   placementRotationDeg: number;
+  miningProgress: number;
+  vehicleLanded: boolean;
 }
 
 export interface EngineCallbacks {
@@ -100,6 +108,8 @@ export interface EngineCallbacks {
   onOpenSiloConsole: (siloPos: THREE.Vector3) => void;
   onOpenCraftingTab: (tier: 'basico' | 'avanzado') => void;
   onOpenChest: (chestKey: string, rec: PlacedFurnitureRecord) => void;
+  onOpenTruckCargo: (truck: LiveVehicle) => void;
+  onSelectVaultNumber: (onPicked: (num: number) => void) => void;
 }
 
 interface BulletTracer {
@@ -170,12 +180,23 @@ export class KrassmanEngine {
   private furnitureMeshes = new Map<string, THREE.Group>();
   private chestStorage = new Map<string, ChestSlotEntry[]>();
   private vaultDoors: LiveVaultDoor[] = [];
+  private vaultBoxes: VaultProtectedBox[] = [];
   private vehicles: LiveVehicle[] = [];
   public activeVehicle: LiveVehicle | null = null;
   private npcs: LiveNpc[] = [];
   private animals: LiveAnimal[] = [];
   private tracers: BulletTracer[] = [];
   public nukes: NukeSystem;
+
+  // Multi-world identity
+  public currentWorldId = 'world_default';
+  public currentWorldName = 'Mi Mundo 1';
+
+  // Hold-to-break direct touch mining state
+  private miningHeld = false;
+  public miningProgress = 0;
+  private miningTargetKey = '';
+  private crackOverlayMesh!: THREE.Mesh;
 
   // Placement rotation (0, 1, 2, 3 -> 0°, 90°, 180°, 270°) & Real-time Ghost Preview
   public placementRotationSteps: 0 | 1 | 2 | 3 = 0;
@@ -246,6 +267,24 @@ export class KrassmanEngine {
         onNaturalAnimal: (type, x, y, z) => {
           this.spawnAnimalInternal(type, new THREE.Vector3(x, y, z));
         },
+        onNaturalChestLoot: (x, y, z, entries) => {
+          const key = this.getChestKey(x, y, z);
+          if (!this.chestStorage.has(key)) {
+            this.chestStorage.set(
+              key,
+              entries.slice(0, MAX_CHEST_SLOTS).map((e) => ({
+                item: { ...e.item },
+                count: Math.min(MAX_STACK_SIZE, e.count),
+              }))
+            );
+          }
+        },
+        onNaturalVaultBox: (box) => {
+          if (!this.vaultBoxes.some((vb) => vb.vaultId === box.vaultId)) {
+            this.vaultBoxes.push(box);
+          }
+        },
+        isBlockProtected: (x, y, z) => this.isBlockInsideSealedVault(x, y, z),
       }
     );
     this.scene.add(this.world.group);
@@ -254,6 +293,19 @@ export class KrassmanEngine {
     this.highlightBox = new THREE.LineSegments(boxGeo, new THREE.LineBasicMaterial({ color: 0xffffff }));
     this.highlightBox.visible = false;
     this.scene.add(this.highlightBox);
+
+    this.crackOverlayMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1.025, 1.025, 1.025),
+      new THREE.MeshBasicMaterial({
+        color: 0x09090b,
+        transparent: true,
+        opacity: 0,
+        wireframe: false,
+        depthWrite: false,
+      })
+    );
+    this.crackOverlayMesh.visible = false;
+    this.scene.add(this.crackOverlayMesh);
 
     this.ghostPreview = new GhostPreviewManager();
     this.scene.add(this.ghostPreview.group);
@@ -280,18 +332,6 @@ export class KrassmanEngine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     this.renderer.setSize(w, h);
   };
-
-  public hasSavedGame(): boolean {
-    try {
-      return !!(
-        localStorage.getItem(SAVE_KEY) ||
-        localStorage.getItem(LEGACY_SAVE_KEY_210) ||
-        localStorage.getItem(LEGACY_SAVE_KEY)
-      );
-    } catch {
-      return false;
-    }
-  }
 
   // === 20-SLOT PERSISTENT CHEST STORAGE (localStorage per coordinate x,y,z) ===
   public getChestKey(x: number, y: number, z: number): string {
@@ -332,19 +372,110 @@ export class KrassmanEngine {
 
   public depositItemToChest(chestKey: string, item: HotbarItem, amount = 1): boolean {
     const entries = [...(this.chestStorage.get(chestKey) || [])];
-    const existing = entries.find((e) => e.item.kind === item.kind && e.item.id === item.id);
-    if (existing) {
-      existing.count += amount;
-    } else {
-      if (entries.length >= MAX_CHEST_SLOTS) {
-        this.callbacks.onToast(`🧰 Cofre lleno (máximo ${MAX_CHEST_SLOTS} objetos diferentes)`);
-        return false;
+    let remaining = amount;
+
+    for (const e of entries) {
+      if (e.item.kind === item.kind && e.item.id === item.id && e.count < MAX_STACK_SIZE) {
+        const add = Math.min(MAX_STACK_SIZE - e.count, remaining);
+        e.count += add;
+        remaining -= add;
+        if (remaining <= 0) break;
       }
-      entries.push({ item: { ...item, count: undefined }, count: amount });
+    }
+    while (remaining > 0) {
+      if (entries.length >= MAX_CHEST_SLOTS) {
+        if (remaining === amount) {
+          this.callbacks.onToast(`🧰 Cofre lleno (máximo ${MAX_CHEST_SLOTS} ranuras de ${MAX_STACK_SIZE})`);
+          return false;
+        }
+        break;
+      }
+      const add = Math.min(MAX_STACK_SIZE, remaining);
+      entries.push({ item: { ...item, count: undefined }, count: add });
+      remaining -= add;
     }
     this.chestStorage.set(chestKey, entries);
     this.persistChests();
     return true;
+  }
+
+  // === 50-STACK CARGO TRUCK TRUNK (max 64 per stack) ===
+  public openNearestTruckCargo() {
+    const v =
+      this.activeVehicle && this.activeVehicle.meta.cargoSlots
+        ? this.activeVehicle
+        : this.vehicles.find((veh) => veh.meta.cargoSlots && veh.position.distanceTo(this.playerPos) < 9);
+    if (!v) {
+      this.callbacks.onToast('🚚 Acércate a un Camión de Carga para abrir el baúl');
+      return;
+    }
+    sfx.playButton();
+    this.callbacks.onOpenTruckCargo(v);
+  }
+
+  public depositHotbarSlotToTruck(truck: LiveVehicle, hotbarIdx: number): boolean {
+    const item = this.hotbar[hotbarIdx];
+    if (!item) return false;
+    const maxSlots = truck.meta.cargoSlots || TRUCK_CARGO_SLOTS;
+    const bagKey = `${item.kind}:${item.id}`;
+    const isSurv = this.settings.mode === 'supervivencia';
+    const qty = isSurv
+      ? Math.min(MAX_STACK_SIZE, Math.max(1, this.bag[bagKey] || item.count || 1))
+      : Math.min(MAX_STACK_SIZE, Math.max(1, item.count || 1));
+
+    let remaining = qty;
+    for (const e of truck.cargo) {
+      if (e.item.kind === item.kind && e.item.id === item.id && e.count < MAX_STACK_SIZE) {
+        const add = Math.min(MAX_STACK_SIZE - e.count, remaining);
+        e.count += add;
+        remaining -= add;
+        if (remaining <= 0) break;
+      }
+    }
+    while (remaining > 0) {
+      if (truck.cargo.length >= maxSlots) {
+        if (remaining === qty) {
+          this.callbacks.onToast(`🚚 Baúl del camión lleno (máximo ${maxSlots} stacks)`);
+          return false;
+        }
+        break;
+      }
+      const add = Math.min(MAX_STACK_SIZE, remaining);
+      truck.cargo.push({ item: { ...item, count: undefined }, count: add });
+      remaining -= add;
+    }
+
+    const deposited = qty - remaining;
+    if (isSurv && deposited > 0) {
+      this.bag[bagKey] = Math.max(0, (this.bag[bagKey] || deposited) - deposited);
+      if (this.bag[bagKey] <= 0) {
+        delete this.bag[bagKey];
+        this.hotbar[hotbarIdx] = null;
+      } else {
+        this.hotbar[hotbarIdx] = { ...item, count: Math.min(MAX_STACK_SIZE, this.bag[bagKey]) };
+      }
+    }
+    this.saveProgress();
+    this.emitSnapshot();
+    return true;
+  }
+
+  public withdrawFromTruck(truck: LiveVehicle, slotIdx: number): boolean {
+    if (slotIdx < 0 || slotIdx >= truck.cargo.length) return false;
+    const [removed] = truck.cargo.splice(slotIdx, 1);
+    this.giveItem(removed.item, removed.count);
+    this.saveProgress();
+    this.emitSnapshot();
+    return true;
+  }
+
+  public setMiningHold(held: boolean) {
+    this.miningHeld = held;
+    if (!held) {
+      this.miningProgress = 0;
+      this.miningTargetKey = '';
+      this.crackOverlayMesh.visible = false;
+    }
   }
 
   public depositHotbarSlotToChest(chestKey: string, hotbarIdx: number): boolean {
@@ -400,7 +531,9 @@ export class KrassmanEngine {
     this.emitSnapshot();
   }
 
-  public startNewWorld(settings: GameSettings) {
+  public startNewWorld(settings: GameSettings, worldName = 'Mi Mundo') {
+    this.currentWorldId = `w_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    this.currentWorldName = worldName.trim() || 'Mi Mundo';
     this.applySettings(settings);
     this.clearDynamicEntities();
     this.chestStorage.clear();
@@ -450,23 +583,45 @@ export class KrassmanEngine {
     this.emitSnapshot();
   }
 
-  public loadSavedGame(overrideSettings?: Partial<GameSettings>): boolean {
+  public async loadWorldById(worldId: string): Promise<boolean> {
+    const data = await worldStorage.loadWorld(worldId);
+    if (!data) return false;
+    return this.applyLoadedWorldData(data, worldId);
+  }
+
+  private applyLoadedWorldData(data: SaveData200, worldId: string): boolean {
     try {
-      const raw =
-        localStorage.getItem(SAVE_KEY) ||
-        localStorage.getItem(LEGACY_SAVE_KEY_210) ||
-        localStorage.getItem(LEGACY_SAVE_KEY);
-      if (!raw) return false;
-      const data = JSON.parse(raw) as SaveData200;
-      if (data.version !== '2.0.0' && data.version !== '2.1.0' && data.version !== '2.2.0') return false;
+      if (
+        data.version !== '2.0.0' &&
+        data.version !== '2.1.0' &&
+        data.version !== '2.2.0' &&
+        data.version !== '2.3.0'
+      ) {
+        return false;
+      }
+
+      this.currentWorldId = data.worldId || worldId;
+      this.currentWorldName = data.worldName || `Mundo (${data.settings?.seedText || 'Clásico'})`;
 
       this.clearDynamicEntities();
-      this.loadChestsFromStorage();
       this.nukes.clearAll();
       this.activeEffects.clear();
 
-      this.applySettings({ ...data.settings, ...overrideSettings });
+      this.applySettings(data.settings);
       this.world.reset(data.seed || 2002026);
+
+      if (data.chests) {
+        this.chestStorage.clear();
+        for (const [k, v] of Object.entries(data.chests)) {
+          if (Array.isArray(v)) this.chestStorage.set(k, v.slice(0, MAX_CHEST_SLOTS));
+        }
+      } else {
+        this.loadChestsFromStorage();
+      }
+
+      if (Array.isArray(data.vaultBoxes)) {
+        this.vaultBoxes = [...data.vaultBoxes];
+      }
 
       if (Array.isArray(data.customBlocks)) {
         this.customBlocks = data.customBlocks.slice(0, MAX_CUSTOM_BLOCKS);
@@ -499,6 +654,30 @@ export class KrassmanEngine {
 
       if (Array.isArray(data.furniture)) for (const f of data.furniture) this.restoreFurniture(f);
       if (Array.isArray(data.vaultDoors)) for (const vd of data.vaultDoors) this.restoreVaultDoor(vd);
+      if (Array.isArray(data.vehicles)) {
+        for (const vr of data.vehicles) {
+          const meta = VEHICLE_CATALOG[vr.type];
+          if (!meta) continue;
+          const mesh = createVehicleMesh(vr.type);
+          mesh.position.set(vr.x, vr.y, vr.z);
+          mesh.rotation.y = vr.yaw;
+          this.scene.add(mesh);
+          this.vehicles.push({
+            id: vr.id,
+            type: vr.type,
+            meta,
+            mesh,
+            position: new THREE.Vector3(vr.x, vr.y, vr.z),
+            yaw: vr.yaw,
+            speed: 0,
+            fuel: vr.fuel ?? 100,
+            nitroActive: false,
+            nukeAmmo: vr.nukeAmmo ?? (meta.maxNukeAmmo || 0),
+            cargo: Array.isArray(vr.cargo) ? vr.cargo.slice(0, TRUCK_CARGO_SLOTS) : [],
+            passengerIds: [],
+          });
+        }
+      }
       if (Array.isArray(data.npcs))
         for (const n of data.npcs) this.spawnNpcInternal(n.type, new THREE.Vector3(n.x, n.y, n.z), n.id, n.shotgun);
       if (Array.isArray(data.animals))
@@ -507,7 +686,7 @@ export class KrassmanEngine {
       this.paused = false;
       this.updateAtmosphere(0.016);
       this.emitSnapshot();
-      this.callbacks.onToast('💾 Mundo cargado');
+      this.callbacks.onToast(`💾 "${this.currentWorldName}" cargado`);
       return true;
     } catch {
       return false;
@@ -516,8 +695,15 @@ export class KrassmanEngine {
 
   public saveProgress() {
     try {
+      const chestsObj: Record<string, ChestSlotEntry[]> = {};
+      for (const [k, v] of this.chestStorage.entries()) {
+        if (v.length > 0) chestsObj[k] = v.slice(0, MAX_CHEST_SLOTS);
+      }
+
       const save: SaveData200 = {
-        version: '2.2.0',
+        version: '2.3.0',
+        worldId: this.currentWorldId,
+        worldName: this.currentWorldName,
         timestamp: Date.now(),
         seed: this.world.seed,
         settings: { ...this.settings },
@@ -543,6 +729,19 @@ export class KrassmanEngine {
         linkedBombs: this.nukes.linkedBombs,
         furniture: this.furnitureRecords,
         vaultDoors: this.vaultDoors.map((d) => d.record),
+        vaultBoxes: this.vaultBoxes,
+        chests: chestsObj,
+        vehicles: this.vehicles.map((v) => ({
+          id: v.id,
+          type: v.type,
+          x: v.position.x,
+          y: v.position.y,
+          z: v.position.z,
+          yaw: v.yaw,
+          fuel: v.fuel,
+          nukeAmmo: v.nukeAmmo,
+          cargo: v.cargo,
+        })),
         npcs: this.npcs.map((n) => ({
           id: n.id,
           type: n.type,
@@ -559,7 +758,7 @@ export class KrassmanEngine {
           z: a.position.z,
         })),
       };
-      localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+      void worldStorage.saveWorld(this.currentWorldId, this.currentWorldName, save);
     } catch {
       // Ignore quota errors
     }
@@ -571,6 +770,7 @@ export class KrassmanEngine {
     this.furnitureRecords = [];
     for (const d of this.vaultDoors) { this.scene.remove(d.group); disposeObject3D(d.group); }
     this.vaultDoors = [];
+    this.vaultBoxes = [];
     for (const v of this.vehicles) { this.scene.remove(v.mesh); disposeObject3D(v.mesh); }
     this.vehicles = [];
     this.activeVehicle = null;
@@ -588,11 +788,11 @@ export class KrassmanEngine {
     // Auto-place in first matching or empty hotbar slot
     const existing = this.hotbar.findIndex((h) => h && h.kind === item.kind && h.id === item.id);
     if (existing >= 0) {
-      this.hotbar[existing]!.count = this.bag[key];
+      this.hotbar[existing]!.count = Math.min(MAX_STACK_SIZE, this.bag[key]);
     } else {
       const emptyIdx = this.hotbar.findIndex((h) => h === null);
       if (emptyIdx >= 0) {
-        this.hotbar[emptyIdx] = { ...item, count: this.bag[key] };
+        this.hotbar[emptyIdx] = { ...item, count: Math.min(MAX_STACK_SIZE, this.bag[key]) };
       }
     }
     this.emitSnapshot();
@@ -679,6 +879,33 @@ export class KrassmanEngine {
     this.saveProgress();
     this.callbacks.onToast(`🎨 ¡Bloque "${cleanName}" (${this.customBlocks.length}/${MAX_CUSTOM_BLOCKS}) guardado!`);
     return def;
+  }
+
+  /**
+   * Returns true if block (x, y, z) is inside any registered Vault volume whose door is CLOSED/SEALED!
+   * Guarantees 100% immunity for all blocks inside sealed Vaults against explosions, nukes & shockwaves.
+   */
+  public isBlockInsideSealedVault(x: number, y: number, z: number): boolean {
+    for (const vb of this.vaultBoxes) {
+      if (
+        x >= vb.minX &&
+        x <= vb.maxX &&
+        y >= vb.minY &&
+        y <= vb.maxY &&
+        z >= vb.minZ &&
+        z <= vb.maxZ
+      ) {
+        const cx = (vb.minX + vb.maxX) * 0.5;
+        const cz = (vb.minZ + vb.maxZ) * 0.5;
+        for (const vd of this.vaultDoors) {
+          if (Math.hypot(vd.record.x - cx, vd.record.z - cz) < 28) {
+            if (vd.record.open || vd.openProgress > 0.08) return false;
+          }
+        }
+        return true;
+      }
+    }
+    return false;
   }
 
   public isInsideSealedShelter(pos: THREE.Vector3): boolean {
@@ -780,11 +1007,112 @@ export class KrassmanEngine {
     this.nukes.launchMissile(start, new THREE.Vector3(targetX, ty, targetZ));
   }
 
+  public isVehicleLanded(v: LiveVehicle | null): boolean {
+    if (!v) return false;
+    if (v.meta.domain !== 'air') return true;
+    const groundY = this.world.getSurfaceY(v.position.x, v.position.z);
+    return v.position.y <= groundY + 1.5;
+  }
+
   public dropNuclearBombFromPlane() {
-    if (!this.activeVehicle || !this.activeVehicle.meta.canDropNuke) return;
-    const p = this.activeVehicle.position;
+    const v = this.activeVehicle;
+    if (!v || !v.meta.canDropNuke) return;
+    if (v.nukeAmmo <= 0) {
+      this.callbacks.onToast('☢️ Avión vacío: aterriza en tierra y toca "Recargar Bomba Nuclear"');
+      return;
+    }
+    v.nukeAmmo = 0;
+    const p = v.position;
     const sy = this.world.getSurfaceY(p.x, p.z);
     this.nukes.placeLinkedNuclearBomb(new THREE.Vector3(p.x, sy, p.z));
+    this.callbacks.onToast('☢️ ¡Bomba soltada (0/1)! Aterriza para recargar otra bomba nuclear.');
+    this.emitSnapshot();
+  }
+
+  public reloadNuclearPlaneBomb() {
+    const v = this.activeVehicle;
+    if (!v || !v.meta.canDropNuke) return;
+    if (!this.isVehicleLanded(v)) {
+      this.callbacks.onToast('✈️ Debes aterrizar primero para recargar la bomba nuclear');
+      return;
+    }
+    if (v.nukeAmmo >= (v.meta.maxNukeAmmo || 1)) {
+      this.callbacks.onToast('☢️ El Avión Nuclear ya está cargado (1/1)');
+      return;
+    }
+    if (this.settings.mode === 'supervivencia') {
+      const key = 'nuke:bomba_nuclear';
+      if ((this.bag[key] || 0) < 1) {
+        this.callbacks.onToast('⚠️ Necesitas 1 Bomba Nuclear en tu inventario para recargar');
+        return;
+      }
+      this.bag[key] = Math.max(0, (this.bag[key] || 1) - 1);
+    }
+    v.nukeAmmo = 1;
+    sfx.playBuild();
+    this.callbacks.onToast('☢️ ¡Bomba Nuclear recargada en el avión (1/1)!');
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  /**
+   * Boards nearby allied NPCs (villagers/military) into Bus, Car, Passenger Plane or Cargo Truck,
+   * OR disembarks all mounted passengers cleanly beside the vehicle!
+   */
+  public toggleVehiclePassengers() {
+    const v = this.activeVehicle || this.findNearestVehicle(9);
+    if (!v || v.meta.maxPassengers <= 0) return;
+
+    if (v.passengerIds.length > 0) {
+      // Disembark all mounted passengers cleanly beside the vehicle
+      let count = 0;
+      const rightX = Math.cos(v.yaw);
+      const rightZ = -Math.sin(v.yaw);
+      for (let i = 0; i < v.passengerIds.length; i++) {
+        const npc = this.npcs.find((n) => n.id === v.passengerIds[i]);
+        if (npc) {
+          const ex = v.position.x + rightX * (2.6 + (i % 3) * 0.9);
+          const ez = v.position.z + rightZ * (2.6 + Math.floor(i / 3) * 0.9);
+          const ey = this.world.getSurfaceY(ex, ez);
+          npc.mountedVehicleId = undefined;
+          npc.seatIndex = undefined;
+          npc.position.set(ex, ey, ez);
+          npc.targetPos.set(ex, ey, ez);
+          npc.mesh.position.set(ex, ey, ez);
+          npc.mesh.rotation.set(0, npc.yaw, 0);
+          count++;
+        }
+      }
+      v.passengerIds = [];
+      sfx.playButton();
+      this.callbacks.onToast(`👥 ${count} pasajero(s) bajaron de ${v.meta.name}`);
+      this.emitSnapshot();
+      return;
+    }
+
+    // Board nearby allied NPCs within 16 blocks!
+    let boarded = 0;
+    for (const n of this.npcs) {
+      if (v.passengerIds.length >= v.meta.maxPassengers) break;
+      if (n.hp <= 0 || n.mountedVehicleId) continue;
+      if (n.meta.faction !== 'aldeano' && n.meta.faction !== 'militar') continue;
+      if (n.position.distanceTo(v.position) <= 16) {
+        const seatIdx = v.passengerIds.length;
+        v.passengerIds.push(n.id);
+        n.mountedVehicleId = v.id;
+        n.seatIndex = seatIdx;
+        n.sleeping = false;
+        n.sleepBadge.visible = false;
+        boarded++;
+      }
+    }
+    sfx.playButton();
+    if (boarded > 0) {
+      this.callbacks.onToast(`👥 ¡${boarded} persona(s) subieron a ${v.meta.name}!`);
+    } else {
+      this.callbacks.onToast('👥 Acerca el vehículo a aldeanos o militares para subirlos');
+    }
+    this.emitSnapshot();
   }
 
   public applyStatusEffect(id: StatusEffectId, duration: number) {
@@ -920,10 +1248,15 @@ export class KrassmanEngine {
 
     const hit = this.world.raycast(eye, dir, 8.5, false);
 
-    // 3. Toggle 2-block-tall wooden Door (toggles BOTH bottom & top halves together!)
+    // 3. Toggle 2-block-tall wooden Door OR open dedicated Crafting Table block!
     if (hit && this.isDoorBlock(hit.blockId)) {
       this.toggleDoorAt(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z);
       sfx.playButton();
+      return;
+    }
+    if (hit && hit.blockId === BlockId.CraftingTable) {
+      sfx.playButton();
+      this.callbacks.onOpenCraftingTab('basico');
       return;
     }
 
@@ -1009,50 +1342,76 @@ export class KrassmanEngine {
       return;
     }
 
-    // 9. Complete Buildings, Silos & Fallout Shelters (with 90° Rotation & non-repeating Vault Numbers!)
+    // 9. Complete Buildings, Silos & Fallout Shelters (Vaults open 58-number Selector!)
     if (item.kind === 'structure') {
       const sId = item.id as StructureId;
       const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-      const base = hit ? hit.placePos : this.playerPos.clone().addScaledVector(forward, 8);
+      const base = hit ? hit.placePos.clone() : this.playerPos.clone().addScaledVector(forward, 8);
       const sy = hit ? Math.floor(hit.placePos.y) : this.world.getSurfaceY(base.x, base.z);
+      const rotSteps = this.placementRotationSteps;
 
-      // Avoid repeating vault numbers of nearby existing vaults
-      const nearbyVaultNums = new Set<number>();
-      for (const vd of this.vaultDoors) {
-        if (Math.hypot(vd.record.x - base.x, vd.record.z - base.z) < 280) {
-          nearbyVaultNums.add(vd.record.vaultNumber);
+      const doStamp = (chosenVaultNum?: number) => {
+        const nearbyVaultNums = new Set<number>();
+        for (const vd of this.vaultDoors) {
+          if (Math.hypot(vd.record.x - base.x, vd.record.z - base.z) < 280) {
+            nearbyVaultNums.add(vd.record.vaultNumber);
+          }
         }
-      }
+        const res = stampStructure(
+          sId,
+          base.x,
+          sy,
+          base.z,
+          (x, y, z, b) => this.world.setBlock(x, y, z, b, true, false),
+          this.world.seed,
+          rotSteps,
+          nearbyVaultNums,
+          chosenVaultNum
+        );
+        this.world.flushDirtyChunks();
+        for (const f of res.furnitureToAdd) {
+          this.restoreFurniture({ id: `sf_${Date.now()}_${Math.random()}`, type: f.type, x: f.x, y: f.y, z: f.z, rotY: f.rotY });
+        }
+        if (res.chestsLoot) {
+          for (const cl of res.chestsLoot) {
+            const key = this.getChestKey(cl.x, cl.y, cl.z);
+            this.chestStorage.set(
+              key,
+              cl.entries.slice(0, MAX_CHEST_SLOTS).map((e) => ({
+                item: { ...e.item },
+                count: Math.min(MAX_STACK_SIZE, e.count),
+              }))
+            );
+          }
+          this.persistChests();
+        }
+        if (res.vaultBox) {
+          this.vaultBoxes.push(res.vaultBox);
+        }
+        for (const vd of res.vaultDoorsToAdd) {
+          this.restoreVaultDoor({
+            id: `vd_${Date.now()}_${Math.random()}`,
+            vaultNumber: vd.vaultNumber,
+            x: vd.x,
+            y: vd.y,
+            z: vd.z,
+            rotY: vd.rotY,
+            open: false,
+          });
+        }
+        for (const a of res.animalsToAdd) this.spawnAnimalInternal(a.type, new THREE.Vector3(a.x, a.y, a.z));
+        for (const n of res.npcsToAdd) this.spawnNpcInternal(n.type, new THREE.Vector3(n.x, n.y, n.z));
+        sfx.playBuild();
+        const vTag = chosenVaultNum !== undefined ? ` #${chosenVaultNum}` : '';
+        this.callbacks.onToast(`${STRUCTURE_CATALOG[sId].icon} ${STRUCTURE_CATALOG[sId].name}${vTag} colocado (${rotSteps * 90}°)`);
+        this.saveProgress();
+      };
 
-      const res = stampStructure(
-        sId,
-        base.x,
-        sy,
-        base.z,
-        (x, y, z, b) => this.world.setBlock(x, y, z, b, true, false),
-        this.world.seed,
-        this.placementRotationSteps,
-        nearbyVaultNums
-      );
-      this.world.flushDirtyChunks();
-      for (const f of res.furnitureToAdd) {
-        this.restoreFurniture({ id: `sf_${Date.now()}_${Math.random()}`, type: f.type, x: f.x, y: f.y, z: f.z, rotY: f.rotY });
+      if (sId === 'refugio_subterraneo' || sId === 'refugio_abandonado' || sId === 'puerta_refugio') {
+        this.callbacks.onSelectVaultNumber((chosenNum) => doStamp(chosenNum));
+      } else {
+        doStamp();
       }
-      for (const vd of res.vaultDoorsToAdd) {
-        this.restoreVaultDoor({
-          id: `vd_${Date.now()}_${Math.random()}`,
-          vaultNumber: vd.vaultNumber,
-          x: vd.x,
-          y: vd.y,
-          z: vd.z,
-          rotY: vd.rotY,
-          open: false,
-        });
-      }
-      for (const a of res.animalsToAdd) this.spawnAnimalInternal(a.type, new THREE.Vector3(a.x, a.y, a.z));
-      for (const n of res.npcsToAdd) this.spawnNpcInternal(n.type, new THREE.Vector3(n.x, n.y, n.z));
-      sfx.playBuild();
-      this.callbacks.onToast(`${STRUCTURE_CATALOG[sId].icon} ${STRUCTURE_CATALOG[sId].name} colocado (${this.placementRotationSteps * 90}°)`);
       return;
     }
 
@@ -1559,6 +1918,9 @@ export class KrassmanEngine {
       speed: 0,
       fuel: 100,
       nitroActive: false,
+      nukeAmmo: meta.maxNukeAmmo || 0,
+      cargo: [],
+      passengerIds: [],
     };
     this.vehicles.push(v);
     this.activeVehicle = v;
@@ -1737,6 +2099,7 @@ export class KrassmanEngine {
         }
 
         this.updatePlayerOrVehicle(dt);
+        this.updateMining(dt);
         this.updateStatusEffectsAndEnv(dt);
         this.updateNpcs(dt);
         this.updateAnimals(dt);
@@ -1761,6 +2124,70 @@ export class KrassmanEngine {
       }
     };
     tick();
+  }
+
+  /**
+   * Hold-to-Break Mining System (2.3.0):
+   * - Creative mode: ~0.2s quick hold breaks block/furniture
+   * - Survival mode: realistic block hardness (dirt ~0.4s, wood ~1.2s, stone/concrete ~2.2s, ores ~3.5s)
+   * - Displays pulsing dark crack overlay on targeted block & circular HUD progress ring!
+   */
+  private updateMining(dt: number) {
+    if (!this.miningHeld || this.paused || this.activeVehicle) {
+      this.miningProgress = 0;
+      this.miningTargetKey = '';
+      this.crackOverlayMesh.visible = false;
+      return;
+    }
+
+    const eye = this.playerPos.clone().add(new THREE.Vector3(0, 1.55, 0));
+    const dir = this.getLookDirection();
+    const hit = this.world.raycast(eye, dir, 8.5, false);
+    const blockDist = hit ? hit.blockPos.clone().addScalar(0.5).distanceTo(eye) : Infinity;
+    const furnHit = this.raycastFurniture(eye, dir, 7.5);
+
+    const isFurn = !!furnHit && furnHit.dist <= blockDist + 0.35;
+    if (!isFurn && !hit) {
+      this.miningProgress = 0;
+      this.miningTargetKey = '';
+      this.crackOverlayMesh.visible = false;
+      return;
+    }
+
+    const targetKey = isFurn
+      ? `f:${furnHit!.record.id}`
+      : `b:${hit!.blockPos.x},${hit!.blockPos.y},${hit!.blockPos.z}`;
+
+    if (targetKey !== this.miningTargetKey) {
+      this.miningTargetKey = targetKey;
+      this.miningProgress = 0;
+    }
+
+    const held = this.hotbar[this.activeSlot];
+    const toolId = held?.kind === 'tool' ? held.id : undefined;
+    const duration =
+      this.settings.mode === 'creativo'
+        ? 0.2
+        : isFurn
+        ? 0.5
+        : getBlockBreakTime(hit!.blockId, toolId);
+
+    this.miningProgress = Math.min(1, this.miningProgress + dt / Math.max(0.12, duration));
+
+    if (!isFurn && hit) {
+      this.crackOverlayMesh.visible = true;
+      this.crackOverlayMesh.position.set(hit.blockPos.x + 0.5, hit.blockPos.y + 0.5, hit.blockPos.z + 0.5);
+      (this.crackOverlayMesh.material as THREE.MeshBasicMaterial).opacity = this.miningProgress * 0.55;
+    } else {
+      this.crackOverlayMesh.visible = false;
+    }
+
+    if (this.miningProgress >= 1) {
+      this.performBreak();
+      this.miningProgress = 0;
+      this.miningTargetKey = '';
+      this.crackOverlayMesh.visible = false;
+    }
   }
 
   private updateTracers(dt: number) {
@@ -1925,8 +2352,8 @@ export class KrassmanEngine {
 
     if (this.flying) {
       this.isGrounded = false;
-      const vy = (this.input.up ? 10.5 : 0) - (this.input.down ? 10.5 : 0);
-      const nextY = Math.max(1.5, Math.min(36, this.playerPos.y + vy * dt));
+      const vy = (this.input.up ? 12.5 : 0) - (this.input.down ? 12.5 : 0);
+      const nextY = Math.max(1.5, Math.min(MAX_PLAYER_Y, this.playerPos.y + vy * dt));
       if (vy < 0 && this.hasFloorContact(this.playerPos.x, nextY, this.playerPos.z)) {
         this.playerPos.y = Math.floor(nextY) + 1;
         this.flying = false;
@@ -2073,7 +2500,7 @@ export class KrassmanEngine {
       v.position.z = nz;
       const climb = (this.input.up ? 1 : 0) - (this.input.down ? 1 : 0);
       const minY = this.world.getSurfaceY(nx, nz) + 0.5;
-      v.position.y = Math.max(minY, Math.min(36, v.position.y + climb * 10.5 * dt));
+      v.position.y = Math.max(minY, Math.min(MAX_PLAYER_Y, v.position.y + climb * 14.5 * dt));
     }
 
     v.mesh.position.copy(v.position);
@@ -2127,6 +2554,28 @@ export class KrassmanEngine {
         disposeObject3D(n.mesh);
         this.npcs.splice(i, 1);
         continue;
+      }
+
+      // Mounted Passengers travel cleanly seated inside Bus, Car, Passenger Plane or Cargo Truck!
+      if (n.mountedVehicleId) {
+        const veh = this.vehicles.find((v) => v.id === n.mountedVehicleId);
+        if (veh && n.seatIndex !== undefined && veh.meta.seatOffsets[n.seatIndex]) {
+          const [sx, sy, sz] = veh.meta.seatOffsets[n.seatIndex];
+          const cos = Math.cos(veh.yaw);
+          const sin = Math.sin(veh.yaw);
+          const wx = veh.position.x + sx * cos + sz * sin;
+          const wz = veh.position.z - sx * sin + sz * cos;
+          const wy = veh.position.y + sy;
+          n.position.set(wx, wy, wz);
+          n.mesh.position.set(wx, wy, wz);
+          n.yaw = veh.yaw + Math.PI;
+          n.mesh.rotation.set(0, n.yaw, 0);
+          this.resetLimbPose(n);
+          continue;
+        } else {
+          n.mountedVehicleId = undefined;
+          n.seatIndex = undefined;
+        }
       }
 
       // Smart Distance LOD for unlimited units on Android:
@@ -2779,6 +3228,8 @@ export class KrassmanEngine {
       screenFlashAlpha: this.nukes.screenFlashAlpha,
       armor: { ...this.armor },
       placementRotationDeg: this.placementRotationSteps * 90,
+      miningProgress: this.miningProgress,
+      vehicleLanded: this.isVehicleLanded(this.activeVehicle),
     });
   }
 

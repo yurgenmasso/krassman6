@@ -21,6 +21,8 @@ const engine = new KrassmanEngine(gameContainer, {
   onOpenSiloConsole: (siloPos) => tacticalModals.openSiloLaunchConsole(siloPos),
   onOpenCraftingTab: (tier) => inventoryModal.open(tier === 'basico' ? 'crafteo_basico' : 'crafteo_avanzado'),
   onOpenChest: (chestKey, rec) => chestModal.open(chestKey, rec),
+  onOpenTruckCargo: (truck) => chestModal.openTruckCargo(truck),
+  onSelectVaultNumber: (onPicked) => tacticalModals.openVaultNumberSelector(onPicked),
 });
 
 inventoryModal = new InventoryModal(uiRoot, engine);
@@ -28,10 +30,12 @@ tacticalModals = new TacticalModals(uiRoot, engine);
 chestModal = new ChestModal(uiRoot, engine);
 
 const menus = new StartAndPauseMenus(uiRoot, {
-  onStartNew: (settings) => engine.startNewWorld(settings),
-  onContinue: (settings) => {
-    if (!engine.loadSavedGame(settings)) {
-      engine.startNewWorld(settings);
+  onStartNew: (worldName, settings) => engine.startNewWorld(settings, worldName),
+  onLoadWorld: async (worldId) => {
+    const ok = await engine.loadWorldById(worldId);
+    if (!ok) {
+      hud.showToast('⚠️ No se pudo cargar el mundo seleccionado');
+      void menus.showStartMenu(engine.settings);
     }
   },
   onResume: () => {
@@ -47,10 +51,10 @@ const menus = new StartAndPauseMenus(uiRoot, {
 hud = new GameHUD(uiRoot, engine, {
   onOpenPause: () => {
     engine.paused = true;
-    menus.showPauseMenu(engine.settings, engine.hasSavedGame());
+    menus.showPauseMenu(engine.settings, engine.currentWorldName);
   },
   onOpenInventory: () => inventoryModal.open(),
 });
 
-// Show Start Menu for Krassman 2.2.0
-menus.showStartMenu(engine.hasSavedGame(), engine.settings);
+// Show Multi-World Start Menu for Krassman 2.3.0
+void menus.showStartMenu(engine.settings);

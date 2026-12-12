@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { KrassmanEngine } from '../engine/gameEngine';
+import { OFFICIAL_VAULT_NUMBERS } from '../world/structures';
 import { sfx } from '../audio/sfx';
 
 /**
@@ -169,5 +170,48 @@ export class TacticalModals {
     };
 
     render();
+  }
+
+  /**
+   * Tactile selector showing all official Vault numbers when placing a Vault structure manually.
+   */
+  public openVaultNumberSelector(onSelect: (vaultNumber: number) => void) {
+    this.engine.paused = true;
+    this.overlay.innerHTML = `
+      <div class="bg-slate-900 border-4 border-amber-400/80 rounded-2xl max-w-lg w-full p-4 shadow-2xl max-h-[88vh] flex flex-col">
+        <div class="flex items-center justify-between border-b border-slate-700 pb-2 mb-3">
+          <div>
+            <div class="font-black text-sm text-amber-300">⚙️ ELEGIR NÚMERO DE REFUGIO</div>
+            <div class="text-[11px] text-slate-300">Toca el número que aparecerá en la puerta exterior del refugio:</div>
+          </div>
+          <button id="vn-close" class="px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-bold text-white">✕</button>
+        </div>
+
+        <div class="grid grid-cols-6 sm:grid-cols-8 gap-1.5 overflow-y-auto pr-1">
+          ${OFFICIAL_VAULT_NUMBERS.map(
+            (n) => `
+            <button data-vnum="${n}" class="vn-btn py-2 rounded-lg bg-slate-800 hover:bg-amber-400 hover:text-slate-950 border border-amber-500/50 text-amber-300 font-black text-xs transition">
+              ${n}
+            </button>`
+          ).join('')}
+        </div>
+      </div>
+    `;
+    this.overlay.classList.remove('hidden');
+    this.overlay.classList.add('flex');
+
+    this.overlay.querySelector('#vn-close')?.addEventListener('click', () => {
+      sfx.playButton();
+      this.close();
+    });
+
+    this.overlay.querySelectorAll<HTMLButtonElement>('.vn-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const chosen = Number(btn.dataset.vnum);
+        sfx.playButton();
+        this.close();
+        onSelect(chosen);
+      });
+    });
   }
 }

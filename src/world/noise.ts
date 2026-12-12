@@ -66,3 +66,22 @@ export function fbm2D(x: number, z: number, seed: number, octaves = 3): number {
   }
   return val / norm;
 }
+
+/**
+ * Ridged multifractal noise (0..1) for crisp natural mountain ridges & alpine peaks.
+ */
+export function ridgedNoise2D(x: number, z: number, seed: number, octaves = 3): number {
+  let val = 0;
+  let amp = 0.55;
+  let freq = 1;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    const n = valueNoise2D(x * freq, z * freq, seed + i * 131);
+    const ridge = 1 - Math.abs(n * 2 - 1);
+    val += ridge * ridge * amp;
+    norm += amp;
+    amp *= 0.48;
+    freq *= 2.05;
+  }
+  return val / norm;
+}

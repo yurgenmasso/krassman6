@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.krassman6.game',
-  appName: 'Krassman 2.2.0',
+  appName: 'Krassman 2.3.0',
   webDir: 'dist',
   android: {
     backgroundColor: '#0f172a',

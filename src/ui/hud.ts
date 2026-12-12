@@ -24,12 +24,15 @@ export class GameHUD {
   private hotbarSlotsEl!: HTMLElement;
   private firstPersonHand!: HTMLElement;
   private crosshairEl!: HTMLElement;
-  private placeBtn!: HTMLButtonElement;
-  private breakBtn!: HTMLButtonElement;
+  private breakRingWrap!: HTMLElement;
+  private breakRingCircle!: SVGCircleElement;
   private rotateBtn!: HTMLButtonElement;
   private sprintBtn!: HTMLButtonElement;
   private nitroBtn!: HTMLButtonElement;
   private dropNukeBtn!: HTMLButtonElement;
+  private reloadNukeBtn!: HTMLButtonElement;
+  private truckCargoBtn!: HTMLButtonElement;
+  private passengersBtn!: HTMLButtonElement;
   private mountBtn!: HTMLButtonElement;
   private fuelBadge!: HTMLElement;
 
@@ -64,9 +67,20 @@ export class GameHUD {
 
   private buildTemplate(): string {
     return `
-      <div id="look-zone" class="fixed top-0 right-0 w-3/5 h-full pointer-events-auto z-0"></div>
+      <!-- Full-screen direct touch zone: Tap = Place/Interact, Hold = Break, Drag = Look -->
+      <div id="look-zone" class="fixed inset-0 pointer-events-auto z-0"></div>
 
-      <div id="crosshair" class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-10 text-white/90 text-xl font-bold pixel-text leading-none">+</div>
+      <!-- Crosshair + Circular Hold-to-Break Progress Ring -->
+      <div id="crosshair" class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-10 flex items-center justify-center">
+        <span class="text-white/90 text-xl font-bold pixel-text leading-none">+</span>
+        <div id="break-ring-wrap" class="hidden absolute w-12 h-12 flex items-center justify-center">
+          <svg class="w-12 h-12 -rotate-90" viewBox="0 0 44 44">
+            <circle cx="22" cy="22" r="18" fill="none" stroke="rgba(15,23,42,0.55)" stroke-width="4" />
+            <circle id="break-ring-circle" cx="22" cy="22" r="18" fill="none" stroke="#facc15" stroke-width="4"
+              stroke-dasharray="113.1" stroke-dashoffset="113.1" stroke-linecap="round" />
+          </svg>
+        </div>
+      </div>
 
       <!-- TOP BAR -->
       <div class="relative z-20 flex items-start justify-between gap-2 pointer-events-none">
@@ -95,7 +109,7 @@ export class GameHUD {
       <!-- First-Person Equipped Hand -->
       <div id="fp-hand" class="fixed right-28 sm:right-44 bottom-24 sm:bottom-28 z-10 pointer-events-none transition-transform duration-100"></div>
 
-      <!-- BOTTOM CONTROLS -->
+      <!-- BOTTOM CONTROLS (Direct Touch: NO Place/Break buttons!) -->
       <div class="relative z-20 flex items-end justify-between gap-2 pointer-events-none">
         <!-- Square Virtual Joystick -->
         <div id="joystick-zone" class="pointer-events-auto w-24 h-24 sm:w-28 sm:h-28 bg-slate-900/40 border-2 border-white/35 flex items-center justify-center relative shrink-0">
@@ -111,22 +125,20 @@ export class GameHUD {
         <!-- 9-Slot Hotbar + "..." Inventory Button -->
         <div class="pointer-events-auto flex items-center gap-0.5 bg-slate-950/65 border-2 border-white/40 p-1 max-w-full overflow-x-auto scrollbar-none">
           <div id="hotbar-slots" class="flex items-center gap-0.5"></div>
-          <button id="btn-open-inv" title="Inventario y Crafteo" class="hud-btn w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center text-white font-black text-sm shrink-0 ml-0.5">...</button>
+          <button id="btn-open-inv" title="Inventario" class="hud-btn w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center text-white font-black text-sm shrink-0 ml-0.5">...</button>
         </div>
 
-        <!-- Right Controls -->
+        <!-- Right Controls (Contextual Vehicle/Rotate + Movement; NO Place/Break buttons!) -->
         <div class="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0">
-          <div class="flex items-center gap-1.5">
+          <div class="flex flex-wrap justify-end items-center gap-1.5 max-w-[260px]">
             <span id="fuel-badge" class="hidden px-2 py-1 bg-slate-950/80 border border-amber-400/60 text-amber-200 text-[11px] font-black">⛽ 100%</span>
+            <button id="btn-truck-cargo" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-amber-200 border-amber-400 bg-amber-900/60">📦 BAÚL (50)</button>
+            <button id="btn-passengers" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-emerald-200 border-emerald-400 bg-emerald-900/60">👥 PASAJEROS</button>
+            <button id="btn-reload-nuke" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-yellow-200 border-yellow-400 bg-yellow-900/60">☢️ RECARGAR BOMBA</button>
             <button id="btn-drop-nuke" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-red-200 border-red-400 bg-red-900/60">☢️ SOLTAR BOMBA</button>
             <button id="btn-nitro" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-amber-200 border-amber-300/70">🔥 TURBO</button>
             <button id="btn-mount" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-cyan-200 border-cyan-300/70">🚗 SUBIR</button>
-          </div>
-
-          <div class="flex items-center gap-1.5">
-            <button id="btn-rotate" title="Rotar 90° (Tecla R)" class="hidden hud-btn px-2.5 h-9 flex items-center justify-center text-xs font-black text-amber-200 border-amber-300/80 bg-amber-900/50">↻ 90°</button>
-            <button id="btn-break" title="Romper / Quitar" class="hud-btn w-11 h-9 flex items-center justify-center text-sm text-white">⛏️</button>
-            <button id="btn-place" title="Usar / Poner / Disparar" class="hud-btn w-11 h-9 flex items-center justify-center text-sm text-white">🧱</button>
+            <button id="btn-rotate" title="Rotar 90° (Tecla R)" class="hidden hud-btn px-2.5 h-9 flex items-center justify-center text-xs font-black text-amber-200 border-amber-300/80 bg-amber-900/50">↻ 0°</button>
           </div>
 
           <div class="flex items-center gap-1.5">
@@ -149,12 +161,15 @@ export class GameHUD {
     this.hotbarSlotsEl = this.root.querySelector('#hotbar-slots')!;
     this.firstPersonHand = this.root.querySelector('#fp-hand')!;
     this.crosshairEl = this.root.querySelector('#crosshair')!;
-    this.placeBtn = this.root.querySelector('#btn-place')!;
-    this.breakBtn = this.root.querySelector('#btn-break')!;
+    this.breakRingWrap = this.root.querySelector('#break-ring-wrap')!;
+    this.breakRingCircle = this.root.querySelector('#break-ring-circle')!;
     this.rotateBtn = this.root.querySelector('#btn-rotate')!;
     this.sprintBtn = this.root.querySelector('#btn-sprint')!;
     this.nitroBtn = this.root.querySelector('#btn-nitro')!;
     this.dropNukeBtn = this.root.querySelector('#btn-drop-nuke')!;
+    this.reloadNukeBtn = this.root.querySelector('#btn-reload-nuke')!;
+    this.truckCargoBtn = this.root.querySelector('#btn-truck-cargo')!;
+    this.passengersBtn = this.root.querySelector('#btn-passengers')!;
     this.mountBtn = this.root.querySelector('#btn-mount')!;
     this.fuelBadge = this.root.querySelector('#fuel-badge')!;
   }
@@ -163,7 +178,7 @@ export class GameHUD {
     const joyZone = this.root.querySelector<HTMLElement>('#joystick-zone')!;
     const joyKnob = this.root.querySelector<HTMLElement>('#joystick-knob')!;
     const lookZone = this.root.querySelector<HTMLElement>('#look-zone')!;
-    bindTouchAndKeyboardControls(this.engine, joyZone, joyKnob, lookZone);
+    bindTouchAndKeyboardControls(this.engine, joyZone, joyKnob, lookZone, () => this.animateHand());
 
     this.root.querySelector('#btn-pause')?.addEventListener('click', () => {
       sfx.unlock();
@@ -177,16 +192,6 @@ export class GameHUD {
       this.callbacks.onOpenInventory();
     });
 
-    this.placeBtn.addEventListener('click', () => {
-      this.engine.performUseOrPlace();
-      this.animateHand();
-    });
-
-    this.breakBtn.addEventListener('click', () => {
-      this.engine.performBreak();
-      this.animateHand();
-    });
-
     this.rotateBtn.addEventListener('click', () => {
       sfx.unlock();
       this.engine.rotatePlacement();
@@ -195,6 +200,21 @@ export class GameHUD {
     this.dropNukeBtn.addEventListener('click', () => {
       sfx.unlock();
       this.engine.dropNuclearBombFromPlane();
+    });
+
+    this.reloadNukeBtn.addEventListener('click', () => {
+      sfx.unlock();
+      this.engine.reloadNuclearPlaneBomb();
+    });
+
+    this.truckCargoBtn.addEventListener('click', () => {
+      sfx.unlock();
+      this.engine.openNearestTruckCargo();
+    });
+
+    this.passengersBtn.addEventListener('click', () => {
+      sfx.unlock();
+      this.engine.toggleVehiclePassengers();
     });
 
     this.mountBtn.addEventListener('click', () => {
@@ -245,7 +265,7 @@ export class GameHUD {
     );
   }
 
-  private animateHand() {
+  public animateHand() {
     this.firstPersonHand.style.transform = 'translate(-8px, -10px) rotate(-14deg)';
     setTimeout(() => (this.firstPersonHand.style.transform = 'translate(0px, 0px) rotate(0deg)'), 105);
   }
@@ -269,6 +289,16 @@ export class GameHUD {
     const vaultTag = snap.insideSealedVault ? ' • 🛡️ Refugio Sellado' : '';
     const moveTag = snap.flying ? ' • 🪽 Volando' : snap.inLiquid ? ' • 🏊 Nadando' : '';
     this.metaEl.textContent = `${FULL_TITLE} • Día ${snap.daysPlayed} (${cycleTag}${rainTag}) • ${snap.biome.toUpperCase()}${vaultTag}${moveTag}`;
+
+    // Circular Hold-to-Break Progress Ring
+    if (snap.miningProgress > 0.01) {
+      this.breakRingWrap.classList.remove('hidden');
+      const circumference = 113.1;
+      const offset = circumference * (1 - Math.max(0, Math.min(1, snap.miningProgress)));
+      this.breakRingCircle.setAttribute('stroke-dashoffset', String(offset));
+    } else {
+      this.breakRingWrap.classList.add('hidden');
+    }
 
     const isSurv = snap.settings.mode === 'supervivencia';
     this.survivalBarsEl.classList.toggle('hidden', !isSurv);
@@ -301,21 +331,11 @@ export class GameHUD {
 
     this.flashOverlay.style.opacity = String(snap.screenFlashAlpha);
 
-    // Context action icon (🔫 when holding shotgun, 📟 when holding detonator)
     const held = snap.hotbar[snap.activeSlot];
-    if (held?.kind === 'tool' && held.id in SHOTGUN_CATALOG) {
-      this.placeBtn.textContent = '💥';
-    } else if (held?.kind === 'tool' && held.id === 'detonador_nuclear') {
-      this.placeBtn.textContent = '🔴';
-    } else {
-      this.placeBtn.textContent = '🧱';
-    }
-
     const inVeh = snap.activeVehicle;
+    const focusVeh = inVeh || snap.nearVehicle;
     this.crosshairEl.classList.toggle('hidden', !!inVeh);
     this.firstPersonHand.classList.toggle('hidden', !!inVeh);
-    this.placeBtn.classList.toggle('hidden', !!inVeh);
-    this.breakBtn.classList.toggle('hidden', !!inVeh);
 
     const canRotate = !inVeh && (held?.kind === 'structure' || held?.kind === 'furniture');
     this.rotateBtn.classList.toggle('hidden', !canRotate);
@@ -323,16 +343,43 @@ export class GameHUD {
       this.rotateBtn.textContent = `↻ ${snap.placementRotationDeg}°`;
     }
 
+    // Cargo Truck 50-stack Trunk button
+    const hasCargo = !!focusVeh && !!focusVeh.meta.cargoSlots;
+    this.truckCargoBtn.classList.toggle('hidden', !hasCargo);
+    if (hasCargo && focusVeh) {
+      this.truckCargoBtn.textContent = `📦 BAÚL (${focusVeh.cargo.length}/${focusVeh.meta.cargoSlots})`;
+    }
+
+    // Passenger boarding/disembarking button (Bus, Carro, Avión de Pasajeros, Camión)
+    const hasSeats = !!focusVeh && focusVeh.meta.maxPassengers > 0;
+    this.passengersBtn.classList.toggle('hidden', !hasSeats);
+    if (hasSeats && focusVeh) {
+      const pCount = focusVeh.passengerIds.length;
+      this.passengersBtn.textContent =
+        pCount > 0
+          ? `👥 BAJAR (${pCount}/${focusVeh.meta.maxPassengers})`
+          : `👥 SUBIR PASAJEROS (0/${focusVeh.meta.maxPassengers})`;
+    }
+
     if (inVeh) {
       this.mountBtn.classList.remove('hidden');
       this.mountBtn.textContent = '🚪 BAJAR';
       this.nitroBtn.classList.toggle('hidden', !inVeh.meta.hasNitro);
-      this.dropNukeBtn.classList.toggle('hidden', !inVeh.meta.canDropNuke);
       this.fuelBadge.classList.toggle('hidden', !isSurv);
       this.fuelBadge.textContent = `⛽ ${Math.round(inVeh.fuel)}%`;
+
+      if (inVeh.meta.canDropNuke) {
+        this.dropNukeBtn.classList.toggle('hidden', inVeh.nukeAmmo <= 0);
+        this.dropNukeBtn.textContent = `☢️ SOLTAR BOMBA (${inVeh.nukeAmmo}/1)`;
+        this.reloadNukeBtn.classList.toggle('hidden', !(inVeh.nukeAmmo === 0 && snap.vehicleLanded));
+      } else {
+        this.dropNukeBtn.classList.add('hidden');
+        this.reloadNukeBtn.classList.add('hidden');
+      }
     } else {
       this.nitroBtn.classList.add('hidden');
       this.dropNukeBtn.classList.add('hidden');
+      this.reloadNukeBtn.classList.add('hidden');
       this.fuelBadge.classList.add('hidden');
       if (snap.nearVehicle) {
         this.mountBtn.classList.remove('hidden');
@@ -359,7 +406,7 @@ export class GameHUD {
       const btn = document.createElement('button');
       btn.title = item ? item.name : 'Vacío';
       btn.className = `relative w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center shrink-0 transition-transform ${
-        active ? 'bg-white/30 border-2 border-white scale-105' : 'bg-slate-900/60 border border-white/25'
+        active ? 'bg-white/30 border-2 border-red-500 scale-105' : 'bg-slate-900/60 border border-white/25'
       }`;
 
       if (!item) {
@@ -393,16 +440,13 @@ export class GameHUD {
       return;
     }
 
-    // Exact custom visual for Nuclear Detonator in hand!
     if (item.kind === 'tool' && item.id === 'detonador_nuclear') {
       this.firstPersonHand.innerHTML = `
         <div class="flex flex-col items-center rotate-6 drop-shadow-2xl">
-          <!-- Antenna + Red Tip -->
           <div class="self-start ml-3 flex flex-col items-center">
             <div class="w-2.5 h-2.5 rounded-full bg-red-500 border border-red-200"></div>
             <div class="w-1 h-4 bg-slate-300"></div>
           </div>
-          <!-- Metallic gray box with vertical black stripes, orange LED & big red button -->
           <div class="w-14 h-16 bg-slate-400 border-2 border-slate-800 relative flex items-center justify-center overflow-hidden shadow-xl">
             <div class="absolute inset-y-0 left-2 w-1.5 bg-slate-950"></div>
             <div class="absolute inset-y-0 left-6 w-1.5 bg-slate-950"></div>
@@ -416,7 +460,6 @@ export class GameHUD {
       return;
     }
 
-    // Visual Shotgun in hand!
     if (item.kind === 'tool' && item.id in SHOTGUN_CATALOG) {
       this.firstPersonHand.innerHTML = `
         <div class="flex flex-col items-center -rotate-12 drop-shadow-2xl">

@@ -121,6 +121,8 @@ export interface LiveNpc {
   steerAngle: number;
   steerTimer: number;
   stuckCount: number;
+  mountedVehicleId?: string;
+  seatIndex?: number;
 }
 
 function nbox(w: number, h: number, d: number, color: number, x: number, y: number, z: number): THREE.Mesh {
@@ -214,7 +216,7 @@ function createSleepSprite(): THREE.Sprite {
 export function createUprightHumanNpc(
   type: NpcId,
   overrideShotgun?: ShotgunId
-): Omit<LiveNpc, 'id' | 'position' | 'targetPos' | 'yaw' | 'walkPhase' | 'recoilTimer' | 'waitTimer' | 'hp' | 'maxHp' | 'sleeping' | 'bedId' | 'aiTickAccum' | 'attackCooldown' | 'steerAngle' | 'steerTimer' | 'stuckCount'> {
+): Omit<LiveNpc, 'id' | 'position' | 'targetPos' | 'yaw' | 'walkPhase' | 'recoilTimer' | 'waitTimer' | 'hp' | 'maxHp' | 'sleeping' | 'bedId' | 'aiTickAccum' | 'attackCooldown' | 'steerAngle' | 'steerTimer' | 'stuckCount' | 'mountedVehicleId' | 'seatIndex'> {
   const meta = NPC_CATALOG[type];
   const root = new THREE.Group();
   root.rotation.set(0, 0, 0);

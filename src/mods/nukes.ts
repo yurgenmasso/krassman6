@@ -3,6 +3,8 @@ import { BlockId, LinkedBombRecord, NukeId } from '../types';
 import { InfiniteVoxelWorld } from '../world/infiniteWorld';
 import { sfx } from '../audio/sfx';
 
+export const SMOKE_DURATION = 10; // Exact 10-second Minecraft-style voxel smoke duration!
+
 export interface NukeMeta {
   id: NukeId;
   name: string;
@@ -85,6 +87,10 @@ interface DustPuff {
 interface MushroomCloud {
   group: THREE.Group;
   mushroomStem: THREE.Group;
+  coreCubes: THREE.Mesh[];
+  coreMats: THREE.MeshBasicMaterial[];
+  smokeCubes: Array<{ mesh: THREE.Mesh; riseSpeed: number; spreadX: number; spreadZ: number; baseScale: number }>;
+  smokeMats: THREE.MeshBasicMaterial[];
   dustFront: THREE.Group;
   dustPuffs: DustPuff[];
   dustMats: THREE.MeshBasicMaterial[];
@@ -301,66 +307,129 @@ export class NukeSystem {
     this.spawnVisualCloud(center, true, meta.r3Shockwave);
   }
 
+  /**
+   * Minecraft-Style Volumetric Voxel Smoke (2.3.0):
+   * - Stacked & rising blocky smoke cubes in dark gray, light gray, ash, plus initial orange/white core
+   * - Forms both a towering blocky voxel mushroom cloud AND an expanding blocky voxel shockwave front
+   * - Lasts exactly SMOKE_DURATION = 10 seconds, dissipating smoothly and freeing memory with dispose()
+   */
   private spawnVisualCloud(center: THREE.Vector3, isNuclear: boolean, maxRadius: number) {
     const group = new THREE.Group();
     group.position.copy(center);
 
     const mushroomStem = new THREE.Group();
-    const stemMat = new THREE.MeshBasicMaterial({
-      color: isNuclear ? 0xf97316 : 0x64748b,
-      transparent: true,
-      opacity: 0.92,
-    });
-    const capMat = new THREE.MeshBasicMaterial({
-      color: isNuclear ? 0xfef08a : 0xf97316,
-      transparent: true,
-      opacity: 0.95,
-    });
+    const coreColors = [0xfef08a, 0xf97316, 0xfef9c3];
+    const coreMats = coreColors.map(
+      (c) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.96, depthWrite: false })
+    );
+    const smokeColors = [0x334155, 0x475569, 0x64748b, 0x94a3b8, 0x78716c, 0xcbd5e1];
+    const smokeMats = smokeColors.map(
+      (c) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.9, depthWrite: false })
+    );
+    const voxelGeo = new THREE.BoxGeometry(1, 1, 1);
+
+    const coreCubes: THREE.Mesh[] = [];
+    const smokeCubes: MushroomCloud['smokeCubes'] = [];
 
     if (isNuclear) {
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 3.4, 15, 12), stemMat);
-      stem.position.y = 7.5;
-      const cap = new THREE.Mesh(new THREE.SphereGeometry(7.2, 14, 10), capMat);
-      cap.scale.set(1.5, 0.72, 1.5);
-      cap.position.y = 16.5;
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(5.2, 1.3, 8, 16), stemMat);
-      ring.rotation.x = Math.PI / 2;
-      ring.position.y = 11.2;
-      mushroomStem.add(stem, cap, ring);
+      // Initial glowing orange/white blocky core (fades/cools during first ~3s)
+      for (let i = 0; i < 10; i++) {
+        const m = new THREE.Mesh(voxelGeo, coreMats[i % coreMats.length]);
+        const a = (i / 10) * Math.PI * 2;
+        const r = i < 4 ? 1.5 : 3.2;
+        m.position.set(Math.cos(a) * r, 2.5 + (i % 4) * 2.4, Math.sin(a) * r);
+        const s = 3.2 + (i % 3) * 1.1;
+        m.scale.set(s, s, s);
+        mushroomStem.add(m);
+        coreCubes.push(m);
+      }
+
+      // Stacked voxel smoke stem cubes rising upward
+      for (let i = 0; i < 24; i++) {
+        const m = new THREE.Mesh(voxelGeo, smokeMats[i % smokeMats.length]);
+        const layer = Math.floor(i / 3);
+        const a = (i * 2.1) % (Math.PI * 2);
+        const rad = 1.4 + (layer < 2 ? 1.8 : 0.6);
+        m.position.set(Math.cos(a) * rad, 1.5 + layer * 2.2, Math.sin(a) * rad);
+        const s = 2.6 + (i % 3) * 0.7;
+        m.scale.set(s, s, s);
+        mushroomStem.add(m);
+        smokeCubes.push({
+          mesh: m,
+          riseSpeed: 1.4 + (i % 4) * 0.35,
+          spreadX: Math.cos(a) * 0.35,
+          spreadZ: Math.sin(a) * 0.35,
+          baseScale: s,
+        });
+      }
+
+      // Wide blocky voxel mushroom cap (stacked rings of smoke cubes!)
+      for (let i = 0; i < 34; i++) {
+        const m = new THREE.Mesh(voxelGeo, smokeMats[(i + 2) % smokeMats.length]);
+        const ring = i < 14 ? 0 : i < 26 ? 1 : 2;
+        const count = ring === 0 ? 14 : ring === 1 ? 12 : 8;
+        const idx = ring === 0 ? i : ring === 1 ? i - 14 : i - 26;
+        const a = (idx / count) * Math.PI * 2 + ring * 0.35;
+        const rad = ring === 0 ? 7.2 : ring === 1 ? 4.8 : 2.2;
+        const y = ring === 0 ? 17.5 : ring === 1 ? 20.5 : 23.0;
+        m.position.set(Math.cos(a) * rad, y, Math.sin(a) * rad);
+        const s = ring === 0 ? 3.8 : ring === 1 ? 3.4 : 3.0;
+        m.scale.set(s, s, s);
+        mushroomStem.add(m);
+        smokeCubes.push({
+          mesh: m,
+          riseSpeed: 0.9 + ring * 0.35,
+          spreadX: Math.cos(a) * (0.95 - ring * 0.2),
+          spreadZ: Math.sin(a) * (0.95 - ring * 0.2),
+          baseScale: s,
+        });
+      }
     } else {
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(2.8, 10, 8), capMat);
-      puff.position.y = 1.8;
-      mushroomStem.add(puff);
+      // Classic TNT blocky Minecraft smoke puffs
+      for (let i = 0; i < 12; i++) {
+        const m = new THREE.Mesh(voxelGeo, smokeMats[i % smokeMats.length]);
+        const a = (i / 12) * Math.PI * 2;
+        m.position.set(Math.cos(a) * 1.4, 1.0 + (i % 3) * 0.9, Math.sin(a) * 1.4);
+        const s = 1.6 + (i % 2) * 0.6;
+        m.scale.set(s, s, s);
+        mushroomStem.add(m);
+        smokeCubes.push({
+          mesh: m,
+          riseSpeed: 0.8 + (i % 3) * 0.25,
+          spreadX: Math.cos(a) * 0.5,
+          spreadZ: Math.sin(a) * 0.5,
+          baseScale: s,
+        });
+      }
     }
     group.add(mushroomStem);
 
-    // Realistic Volumetric Expanding Dust & Debris Cloud Front (replaces flat ring!)
+    // Blocky Minecraft-style Voxel Shockwave Smoke Front (cubes expanding outward!)
     const dustFront = new THREE.Group();
     const dustPuffs: DustPuff[] = [];
     const dustColors = isNuclear
-      ? [0x78716c, 0xa8a29e, 0x57534e, 0xd6d3d1, 0x92400e, 0x64748b]
-      : [0x94a3b8, 0x78716c, 0x57534e];
+      ? [0x334155, 0x475569, 0x64748b, 0x94a3b8, 0x78716c, 0xcbd5e1]
+      : [0x64748b, 0x94a3b8, 0x475569];
     const dustMats = dustColors.map(
       (col) =>
         new THREE.MeshBasicMaterial({
           color: col,
           transparent: true,
-          opacity: isNuclear ? 0.78 : 0.65,
+          opacity: isNuclear ? 0.86 : 0.72,
           depthWrite: false,
         })
     );
-    const puffGeo = new THREE.DodecahedronGeometry(isNuclear ? 2.4 : 1.0, 0);
-    const puffCount = isNuclear ? 56 : 16;
+    const puffGeo = new THREE.BoxGeometry(isNuclear ? 3.2 : 1.4, isNuclear ? 3.2 : 1.4, isNuclear ? 3.2 : 1.4);
+    const puffCount = isNuclear ? 52 : 14;
 
     for (let i = 0; i < puffCount; i++) {
-      const angle = (i / puffCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.14;
+      const angle = (i / puffCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.1;
       const mat = dustMats[i % dustMats.length];
       const mesh = new THREE.Mesh(puffGeo, mat);
-      const baseY = isNuclear ? 0.8 + (i % 3) * 1.45 + Math.random() * 0.9 : 0.5 + Math.random() * 0.8;
-      const radialOffset = (Math.random() - 0.5) * (isNuclear ? 4.5 : 1.2);
-      const scaleMult = 0.75 + Math.random() * 0.85;
-      const speedJitter = 0.92 + Math.random() * 0.16;
-      mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      const baseY = isNuclear ? 1.2 + (i % 3) * 1.8 : 0.6 + (i % 2) * 0.7;
+      const radialOffset = (Math.random() - 0.5) * (isNuclear ? 4.2 : 1.0);
+      const scaleMult = 0.75 + Math.random() * 0.75;
+      const speedJitter = 0.93 + Math.random() * 0.14;
       dustFront.add(mesh);
       dustPuffs.push({ mesh, angle, baseY, radialOffset, scaleMult, speedJitter });
     }
@@ -370,12 +439,16 @@ export class NukeSystem {
     this.clouds.push({
       group,
       mushroomStem,
+      coreCubes,
+      coreMats,
+      smokeCubes,
+      smokeMats,
       dustFront,
       dustPuffs,
       dustMats,
       maxRadius,
       age: 0,
-      maxAge: isNuclear ? 6.5 : 1.9,
+      maxAge: isNuclear ? SMOKE_DURATION : 2.2, // Exact 10 seconds for nuclear & shockwave smoke!
       isNuclear,
     });
   }
@@ -432,30 +505,45 @@ export class NukeSystem {
       c.age += dt;
       const t = Math.min(1, c.age / c.maxAge);
 
-      // Rising mushroom cloud
-      const s = c.isNuclear ? 0.55 + Math.min(1.8, t * 2.4) : 0.6 + t;
-      c.mushroomStem.scale.set(s, s, s);
-      c.mushroomStem.position.y += dt * (c.isNuclear ? 1.35 : 0.6);
+      // Rising & billowing blocky Minecraft voxel mushroom smoke (exact 10s life!)
+      const coreOpacity = Math.max(0, 1 - t * 2.8);
+      for (const cm of c.coreMats) cm.opacity = coreOpacity;
+      for (const cc of c.coreCubes) {
+        cc.position.y += dt * 1.8;
+        cc.visible = coreOpacity > 0.02;
+      }
 
-      // Fast expanding volumetric dust & debris cloud front reaching 100 blocks!
-      const waveProgress = Math.min(1, c.age / (c.isNuclear ? 4.4 : 1.3));
+      const smokeOpacity = t < 0.65 ? 0.9 : Math.max(0, 0.9 * (1 - (t - 0.65) / 0.35));
+      for (const sm of c.smokeMats) sm.opacity = smokeOpacity;
+      for (const sc of c.smokeCubes) {
+        sc.mesh.position.y += sc.riseSpeed * dt;
+        sc.mesh.position.x += sc.spreadX * dt;
+        sc.mesh.position.z += sc.spreadZ * dt;
+        const grow = sc.baseScale * (1 + t * 0.75);
+        sc.mesh.scale.set(grow, grow, grow);
+      }
+
+      // Expanding blocky Minecraft voxel shockwave smoke ring (exact 10s life!)
+      const waveProgress = Math.min(1, c.age / (c.isNuclear ? 5.2 : 1.5));
       const easeOut = 1 - Math.pow(1 - waveProgress, 1.85);
       const radius = 2 + easeOut * (c.maxRadius - 2);
-      const billowScale = c.isNuclear ? 1.0 + easeOut * 2.8 : 0.8 + easeOut * 1.4;
+      const billowScale = c.isNuclear ? 0.9 + easeOut * 1.85 : 0.8 + easeOut * 1.1;
 
       for (const p of c.dustPuffs) {
         const r = Math.max(1, radius * p.speedJitter + p.radialOffset);
         p.mesh.position.set(
           Math.cos(p.angle) * r,
-          p.baseY + easeOut * (c.isNuclear ? 4.2 : 1.2),
+          p.baseY + t * (c.isNuclear ? 6.5 : 1.6),
           Math.sin(p.angle) * r
         );
         const ps = p.scaleMult * billowScale;
-        p.mesh.scale.set(ps * 1.35, ps * 0.95, ps * 1.35);
-        p.mesh.rotation.y += dt * 0.9;
+        p.mesh.scale.set(ps, ps, ps);
       }
 
-      const dustOpacity = Math.max(0, (c.isNuclear ? 0.78 : 0.65) * (1 - Math.pow(t, 1.6)));
+      const dustOpacity =
+        t < 0.62
+          ? c.isNuclear ? 0.86 : 0.72
+          : Math.max(0, (c.isNuclear ? 0.86 : 0.72) * (1 - (t - 0.62) / 0.38));
       for (const mat of c.dustMats) mat.opacity = dustOpacity;
 
       if (c.age >= c.maxAge) {

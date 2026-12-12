@@ -1,4 +1,4 @@
-import { AnimalId, BlockId, FurnitureId, NpcId, StructureId } from '../types';
+import { AnimalId, BlockId, ChestSlotEntry, FurnitureId, NpcId, StructureId, VaultProtectedBox } from '../types';
 
 export interface StructureMeta {
   id: StructureId;
@@ -280,9 +280,18 @@ export interface StructurePlacementResult {
   vaultDoorsToAdd: Array<{ vaultNumber: number; x: number; y: number; z: number; rotY: number }>;
   animalsToAdd: Array<{ type: AnimalId; x: number; y: number; z: number }>;
   npcsToAdd: Array<{ type: NpcId; x: number; y: number; z: number }>;
+  chestsLoot?: Array<{ x: number; y: number; z: number; entries: ChestSlotEntry[] }>;
+  vaultBox?: VaultProtectedBox;
 }
 
 type SetBlockFn = (x: number, y: number, z: number, id: BlockId) => void;
+
+function lootBlock(b: BlockId, name: string, count: number): ChestSlotEntry {
+  return { item: { kind: 'block', id: String(b), name, icon: '🧱', blockId: b }, count };
+}
+function lootTool(id: string, name: string, icon: string, count = 1): ChestSlotEntry {
+  return { item: { kind: 'tool', id, name, icon }, count };
+}
 
 export function stampStructure(
   id: StructureId,
@@ -292,13 +301,15 @@ export function stampStructure(
   setBlock: SetBlockFn,
   seedHint = 111,
   rotSteps: 0 | 1 | 2 | 3 = 0,
-  excludeVaultNumbers?: Set<number>
+  excludeVaultNumbers?: Set<number>,
+  overrideVaultNumber?: number
 ): StructurePlacementResult {
   const res: StructurePlacementResult = {
     furnitureToAdd: [],
     vaultDoorsToAdd: [],
     animalsToAdd: [],
     npcsToAdd: [],
+    chestsLoot: [],
   };
   const bx = Math.floor(ox);
   const by = Math.floor(oy);
@@ -354,6 +365,15 @@ export function stampStructure(
     });
   };
 
+  const addChestWithLoot = (fx: number, fy: number, fz: number, localRotY: number, entries: ChestSlotEntry[]) => {
+    const [tx, tz] = rotFloat(fx, fz);
+    const wx = bx + 0.5 + tx;
+    const wy = by + fy;
+    const wz = bz + 0.5 + tz;
+    res.furnitureToAdd.push({ type: 'cofre', x: wx, y: wy, z: wz, rotY: localRotY + rotRad });
+    res.chestsLoot!.push({ x: wx, y: wy, z: wz, entries });
+  };
+
   const addVaultDoor = (vaultNumber: number, fx: number, fy: number, fz: number, localRotY = 0) => {
     const [tx, tz] = rotFloat(fx, fz);
     res.vaultDoorsToAdd.push({
@@ -375,7 +395,10 @@ export function stampStructure(
     res.npcsToAdd.push({ type, x: bx + 0.5 + tx, y: by + fy, z: bz + 0.5 + tz });
   };
 
-  const vaultNum = pickVaultNumber(bx, bz, seedHint, excludeVaultNumbers);
+  const vaultNum =
+    overrideVaultNumber !== undefined
+      ? overrideVaultNumber
+      : pickVaultNumber(bx, bz, seedHint, excludeVaultNumbers);
 
   if (id === 'arbol_manzana') {
     for (let i = 0; i < 4; i++) put(0, i, 0, BlockId.Wood);
@@ -403,9 +426,17 @@ export function stampStructure(
     put(-2, 1, 3, BlockId.Glass);
     put(2, 1, 3, BlockId.Glass);
     put(0, 3, 0, BlockId.TorchBlock);
+    put(-2, 0, 2, BlockId.CraftingTable);
     addFurniture('cama', -1.5, 0, -1.2, 0);
     addFurniture('mesa', 1.5, 0, -1.2, 0);
-    addFurniture('cofre', 1.5, 0, 1.2, Math.PI);
+    addFurniture('silla', 1.5, 0, 0, Math.PI);
+    addChestWithLoot(1.5, 0, 1.5, Math.PI, [
+      lootBlock(BlockId.Planks, 'Tablones', 16),
+      lootBlock(BlockId.TorchBlock, 'Lámpara / Luz', 8),
+      lootTool('pan', 'Pan de Trigo', '🍞', 4),
+      lootTool('manzana', 'Manzana Roja', '🍎', 4),
+      lootTool('pico_hierro', 'Pico de Hierro', '⛏️', 1),
+    ]);
     return res;
   }
 
@@ -434,9 +465,18 @@ export function stampStructure(
     }
     put(0, 0, rz, BlockId.DoorClosed);
     put(0, 1, rz, BlockId.DoorClosedTop);
+    put(-(rx - 1), 0, rz - 1, BlockId.CraftingTable);
     addFurniture('cama', -2, 0, -1.5, 0);
+    addFurniture('mesa', 0, 0, -2, 0);
+    addFurniture('silla', 0, 0, -1, Math.PI);
     addFurniture('sofa', 1.5, 0, -1.5, 0);
     addFurniture('consola_videojuegos', 1.5, 0, 1.2, Math.PI);
+    addChestWithLoot(rx - 1.5, 0, rz - 1.5, Math.PI, [
+      lootTool('pan', 'Pan de Trigo', '🍞', 6),
+      lootTool('beber_jugo', 'Jugo de Manzana', '🧃', 3),
+      lootBlock(BlockId.Planks, 'Tablones', 24),
+      lootBlock(BlockId.Glass, 'Vidrio', 12),
+    ]);
     return res;
   }
 
@@ -475,12 +515,19 @@ export function stampStructure(
     put(-3, 3, 0, BlockId.TorchBlock);
     put(3, 3, 0, BlockId.TorchBlock);
     put(0, 7, 0, BlockId.TorchBlock);
-    // Medical beds, reception desk, medical chest
+    // Medical beds, tables, reception desk, medical supply chests!
     addFurniture('cama', -4, 0, -1.8, 0);
     addFurniture('cama', -2, 0, -1.8, 0);
     addFurniture('cama', 4, 0, -1.8, 0);
+    addFurniture('mesa', -3, 0, 1.5, 0);
+    addFurniture('silla', -3, 0, 2.3, Math.PI);
     addFurniture('escritorio', 1, 0, -1.5, 0);
-    addFurniture('cofre', 4, 0, 1.5, Math.PI);
+    addChestWithLoot(4, 0, 1.5, Math.PI, [
+      lootTool('cubo_leche', 'Cubo de Leche', '🥛', 4),
+      lootTool('beber_jugo', 'Jugo de Manzana', '🧃', 6),
+      lootTool('manzana', 'Manzana Roja', '🍎', 12),
+      lootTool('pan', 'Pan de Trigo', '🍞', 8),
+    ]);
     return res;
   }
 
@@ -515,7 +562,13 @@ export function stampStructure(
     put(3, 3, 0, BlockId.TorchBlock);
     addFurniture('consola_control', -4, 0, -2, 0);
     addFurniture('escritorio', -1, 0, -2, 0);
-    addFurniture('cofre', 4.5, 0, -2, 0);
+    addFurniture('mesa', 2, 0, -2, 0);
+    addChestWithLoot(4.5, 0, -2, 0, [
+      lootTool('escopeta_tactica', 'Escopeta Táctica Militar', '🎯', 1),
+      lootTool('escopeta_corredera', 'Escopeta de Corredera', '🔫', 1),
+      lootBlock(BlockId.IronBlock, 'Bloque Hierro', 12),
+      lootBlock(BlockId.LeadBlock, 'Bloque Plomo', 8),
+    ]);
     addFurniture('cama', -4, 0, 1.5, Math.PI);
     return res;
   }
@@ -547,11 +600,23 @@ export function stampStructure(
     fillBox(4, 0, -3, 4, 1, 1, BlockId.ConcreteCyan);
     put(-2, 3, 0, BlockId.TorchBlock);
     put(2, 3, 0, BlockId.TorchBlock);
-    // Checkout desks & supply chests
+    // Checkout desks & supply chests stocked with crops, food, juice & milk!
     addFurniture('mesa', -2, 0, 2.5, 0);
     addFurniture('mesa', 2, 0, 2.5, 0);
-    addFurniture('cofre', -2, 0, -3, 0);
-    addFurniture('cofre', 2, 0, -3, 0);
+    addChestWithLoot(-2, 0, -3, 0, [
+      lootTool('manzana', 'Manzana Roja', '🍎', 16),
+      lootTool('pan', 'Pan de Trigo', '🍞', 12),
+      lootTool('zanahoria_item', 'Zanahoria', '🥕', 12),
+      lootTool('sandia_item', 'Rodaja de Sandía', '🍉', 10),
+      lootTool('calabaza_item', 'Calabaza Asada', '🎃', 8),
+    ]);
+    addChestWithLoot(2, 0, -3, 0, [
+      lootTool('beber_jugo', 'Jugo de Manzana', '🧃', 8),
+      lootTool('cubo_leche', 'Cubo de Leche', '🥛', 4),
+      lootTool('semilla_trigo', 'Semillas de Trigo', '🌾', 12),
+      lootTool('semilla_zanahoria', 'Zanahoria de Siembra', '🥕', 8),
+      lootTool('remolacha_item', 'Remolacha', '🟣', 10),
+    ]);
     return res;
   }
 
@@ -582,10 +647,18 @@ export function stampStructure(
     }
     put(0, 0, 4, BlockId.DoorClosed);
     put(0, 1, 4, BlockId.DoorClosedTop);
+    put(-3, 0, 3, BlockId.CraftingTable);
     addFurniture('cama', -2.2, 0, -2, 0);
+    addFurniture('mesa', 0, 0, -2.2, 0);
+    addFurniture('silla', 0, 0, -1.2, Math.PI);
     addFurniture('sofa', 2, 0, -2, 0);
     addFurniture('televisor', 2, 0, 1.5, Math.PI);
-    addFurniture('cofre', -2.2, 0, 1.5, Math.PI);
+    addChestWithLoot(-2.2, 0, 1.5, Math.PI, [
+      lootTool('pan', 'Pan de Trigo', '🍞', 6),
+      lootTool('manzana', 'Manzana Roja', '🍎', 8),
+      lootBlock(BlockId.Planks, 'Tablones', 20),
+      lootBlock(BlockId.TorchBlock, 'Lámpara / Luz', 10),
+    ]);
     return res;
   }
 
@@ -619,9 +692,16 @@ export function stampStructure(
     put(3, 7, -2, BlockId.Glass);
     put(4, 7, -2, BlockId.Glass);
     put(3, 9, -3, BlockId.TorchBlock);
-    // Tactical furniture + 2 allied soldiers
+    // Tactical furniture, armory chest with shotguns & 2 allied soldiers
     addFurniture('consola_control', -3, 0, -3.5, 0);
-    addFurniture('cofre', -1.5, 0, -3.5, 0);
+    addFurniture('mesa', -2, 0, -2, 0);
+    addChestWithLoot(-1.5, 0, -3.5, 0, [
+      lootTool('escopeta_pesada', 'Escopeta Pesada Tambor', '🔥', 1),
+      lootTool('escopeta_tactica', 'Escopeta Táctica Militar', '🎯', 2),
+      lootTool('escopeta_doble', 'Escopeta Doble Cañón', '💥', 1),
+      lootBlock(BlockId.VaultWall, 'Muro Refugio (Hierro/Plomo)', 16),
+      lootBlock(BlockId.LeadBlock, 'Bloque Plomo', 8),
+    ]);
     addFurniture('cama', -3.8, 0, -1.5, Math.PI / 2);
     addFurniture('mesa_ingenieria', 3, 0, 2, 0);
     addNpc('militar_moderno', -2.5, 0, 4);
@@ -657,7 +737,12 @@ export function stampStructure(
     for (const wx of [-3, -2, 2, 3]) put(wx, 1, -1, BlockId.Glass);
     put(0, 3, -3, BlockId.TorchBlock);
     addFurniture('escritorio', -2.5, 0, -3.2, 0);
-    addFurniture('cofre', 2.5, 0, -3.2, 0);
+    addFurniture('consola_control', 0, 0, -3.2, 0);
+    addChestWithLoot(2.5, 0, -3.2, 0, [
+      lootTool('cubo_gasolina', 'Cubo de Gasolina', '⛽', 6),
+      lootTool('cubo_petroleo', 'Cubo de Petróleo', '🛢️', 4),
+      lootTool('beber_jugo', 'Jugo de Manzana', '🧃', 4),
+    ]);
     return res;
   }
 
@@ -687,11 +772,28 @@ export function stampStructure(
     }
     put(-3, 5, 0, BlockId.TorchBlock);
     put(3, 5, 0, BlockId.TorchBlock);
-    // Storage chests & crafting stations
-    addFurniture('cofre', -4, 0, -3, 0);
-    addFurniture('cofre', -2, 0, -3, 0);
-    addFurniture('cofre', 2, 0, -3, 0);
-    addFurniture('mesa_trabajo', 4, 0, -2, -Math.PI / 2);
+    // Storage chests stocked with minerals, colored concrete & tools + Crafting Table!
+    put(4, 0, -3, BlockId.CraftingTable);
+    addChestWithLoot(-4, 0, -3, 0, [
+      lootBlock(BlockId.IronOre, 'Mena Hierro', 24),
+      lootBlock(BlockId.CoalOre, 'Mena Carbón', 24),
+      lootBlock(BlockId.GoldOre, 'Mena Oro', 12),
+      lootBlock(BlockId.DiamondOre, 'Mena Diamante', 6),
+      lootBlock(BlockId.LeadOre, 'Mena Plomo', 16),
+    ]);
+    addChestWithLoot(-2, 0, -3, 0, [
+      lootBlock(BlockId.ConcreteYellow, 'Hormigón Amarillo', 32),
+      lootBlock(BlockId.ConcreteRed, 'Hormigón Rojo', 32),
+      lootBlock(BlockId.ConcreteBlue, 'Hormigón Azul', 32),
+      lootBlock(BlockId.ConcreteOrange, 'Hormigón Naranja', 32),
+      lootBlock(BlockId.ConcreteGray, 'Hormigón Gris', 32),
+    ]);
+    addChestWithLoot(2, 0, -3, 0, [
+      lootTool('pico_hierro', 'Pico de Hierro', '⛏️', 2),
+      lootTool('hacha_hierro', 'Hacha de Hierro', '🪓', 2),
+      lootTool('cubo_vacio', 'Cubo Vacío', '🪣', 4),
+    ]);
+    addFurniture('mesa_trabajo', 4, 0, -1, -Math.PI / 2);
     addFurniture('mesa_ingenieria', 4, 0, 1, -Math.PI / 2);
     return res;
   }
@@ -743,6 +845,11 @@ export function stampStructure(
     fillBox(0, 2, -1, 2, 2, -1, BlockId.VaultWall);
     put(3, 9, -1, BlockId.TorchBlock);
     addFurniture('consola_control', -2, 0, 2.5, 0);
+    addChestWithLoot(1, 0, 2.5, 0, [
+      lootTool('cubo_petroleo', 'Cubo de Petróleo', '🛢️', 6),
+      lootTool('cubo_gasolina', 'Cubo de Gasolina', '⛽', 4),
+      lootBlock(BlockId.IronBlock, 'Bloque Hierro', 12),
+    ]);
     return res;
   }
 
@@ -861,16 +968,41 @@ export function stampStructure(
     // Exact 3x3 Surface Vault Door embedded flush in portal wall at z = 9
     addVaultDoor(vaultNum, 0, 0, 9, 0);
 
+    // Register protected interior volume so when Vault Door is sealed, ZERO interior blocks can be damaged!
+    const corners: Array<[number, number]> = [
+      rotInt(-8, zMin),
+      rotInt(8, zMin),
+      rotInt(-8, 9),
+      rotInt(8, 9),
+    ];
+    const xs = corners.map((c) => bx + c[0]);
+    const zs = corners.map((c) => bz + c[1]);
+    res.vaultBox = {
+      vaultId: `vb_${bx}_${by}_${bz}_${vaultNum}`,
+      minX: Math.min(...xs),
+      maxX: Math.max(...xs),
+      minY: by + dy - 1,
+      maxY: by + 4,
+      minZ: Math.min(...zs),
+      maxZ: Math.max(...zs),
+    };
+
     // OUTSIDE Vault Control Console located RIGHT beside the door (+X) at ground level!
     addFurniture('consola_control', 2.4, 0, 10.1, 0);
     // INSIDE Vault Control Console right behind the door on left side (-X)
     addFurniture('consola_control', -1.8, 0, 7.6, Math.PI);
-    // Underground rooms furniture
+    // Underground rooms furniture + Crafting Table + Survival supply chest!
+    put(2, dy, zMax - 2, BlockId.CraftingTable);
     addFurniture('cama', -6.2, dy, zMax - 5, 0);
     addFurniture('cama', -6.2, dy, zMax - 2, Math.PI);
     addFurniture('consola_control', 6, dy, zMax - 5, 0);
     addFurniture('consola_videojuegos', 6, dy, zMax - 2, Math.PI);
-    addFurniture('cofre', -2.2, dy, zMin + 2, 0);
+    addChestWithLoot(-2.2, dy, zMin + 2, 0, [
+      lootTool('beber_jugo', 'Jugo de Manzana', '🧃', 6),
+      lootTool('cubo_leche', 'Cubo de Leche', '🥛', 3),
+      lootTool('pan', 'Pan de Trigo', '🍞', 10),
+      lootTool('escopeta_tactica', 'Escopeta Táctica Militar', '🎯', 1),
+    ]);
 
     addNpc('militar_moderno', -2.2, 0, 11.2);
     addNpc('aldeano_ciudadano', 0, dy, zMax - 3);
@@ -925,6 +1057,101 @@ export function stampStructure(
   put(4, 1, 1, BlockId.Air);
   addVaultDoor(vaultNum, 0, 0, 4, 0);
   addFurniture('consola_control', 2.4, 0, 5.1, 0);
-  addFurniture('cofre', 2, 0, -2, 0);
+  addChestWithLoot(2, 0, -2, 0, [
+    lootBlock(BlockId.LeadOre, 'Mena Plomo', 8),
+    lootTool('pico_hierro', 'Pico de Hierro', '⛏️', 1),
+  ]);
   return res;
+}
+
+/**
+ * Generates a Large Completed City with a concrete road grid (BlockId.RoadConcrete),
+ * sidewalks, street lamps, 4 varied fully-equipped complete buildings & city NPCs!
+ * Called on a 12-chunk grid so cities always maintain >= 12 chunks separation.
+ */
+export function stampCityBlock(
+  ox: number,
+  oy: number,
+  oz: number,
+  setBlock: SetBlockFn,
+  seed: number
+): StructurePlacementResult {
+  const combined: StructurePlacementResult = {
+    furnitureToAdd: [],
+    vaultDoorsToAdd: [],
+    animalsToAdd: [],
+    npcsToAdd: [],
+    chestsLoot: [],
+  };
+  const bx = Math.floor(ox);
+  const by = Math.floor(oy);
+  const bz = Math.floor(oz);
+
+  // 1. Level concrete plaza base & intersecting Concrete Roads (3 blocks wide N-S & E-W) + sidewalks!
+  const cityR = 17;
+  for (let dx = -cityR; dx <= cityR; dx++) {
+    for (let dz = -cityR; dz <= cityR; dz++) {
+      // Clear trees/grass above ground
+      for (let h = 0; h <= 8; h++) setBlock(bx + dx, by + h, bz + dz, BlockId.Air);
+      // Solid foundation under roads/buildings
+      setBlock(bx + dx, by - 2, bz + dz, BlockId.Stone);
+
+      const onRoadNS = Math.abs(dx) <= 1;
+      const onRoadEW = Math.abs(dz) <= 1;
+      const onSidewalk = Math.abs(dx) === 2 || Math.abs(dz) === 2;
+
+      if (onRoadNS || onRoadEW) {
+        setBlock(bx + dx, by - 1, bz + dz, BlockId.RoadConcrete);
+      } else if (onSidewalk) {
+        setBlock(bx + dx, by - 1, bz + dz, BlockId.ConcreteLightGray);
+      } else {
+        setBlock(bx + dx, by - 1, bz + dz, BlockId.ConcreteGray);
+      }
+    }
+  }
+
+  // 2. Street Lamps along the concrete avenue corners
+  for (const lx of [-2, 2]) {
+    for (const lz of [-10, -3, 3, 10]) {
+      setBlock(bx + lx, by, bz + lz, BlockId.Fence);
+      setBlock(bx + lx, by + 1, bz + lz, BlockId.Fence);
+      setBlock(bx + lx, by + 2, bz + lz, BlockId.TorchBlock);
+    }
+  }
+
+  // 3. Place 4 complete, varied, fully-equipped buildings in the 4 quadrants facing the concrete avenues!
+  const buildingPool: StructureId[] = [
+    'hospital',
+    'supermercado',
+    'estacion_policia',
+    'torre_apartamentos',
+    'gasolinera',
+    'edificio_ciudad_azul',
+    'bodega_industrial',
+  ];
+  const pickIdx = Math.abs(Math.floor(seed)) % buildingPool.length;
+  const quadrants: Array<{ dx: number; dz: number; rot: 0 | 1 | 2 | 3; id: StructureId }> = [
+    { dx: -10, dz: -10, rot: 0, id: buildingPool[pickIdx % buildingPool.length] },
+    { dx: 10, dz: -10, rot: 0, id: buildingPool[(pickIdx + 1) % buildingPool.length] },
+    { dx: -10, dz: 10, rot: 2, id: buildingPool[(pickIdx + 2) % buildingPool.length] },
+    { dx: 10, dz: 10, rot: 2, id: buildingPool[(pickIdx + 3) % buildingPool.length] },
+  ];
+
+  for (const q of quadrants) {
+    const r = stampStructure(q.id, bx + q.dx, by, bz + q.dz, setBlock, seed + q.dx, q.rot);
+    combined.furnitureToAdd.push(...r.furnitureToAdd);
+    combined.vaultDoorsToAdd.push(...r.vaultDoorsToAdd);
+    combined.animalsToAdd.push(...r.animalsToAdd);
+    combined.npcsToAdd.push(...r.npcsToAdd);
+    if (r.chestsLoot) combined.chestsLoot!.push(...r.chestsLoot);
+  }
+
+  // 4. City Citizens & Guards on the avenues
+  combined.npcsToAdd.push(
+    { type: 'aldeano_ciudadano', x: bx + 0.5, y: by, z: bz + 5.5 },
+    { type: 'aldeano_bibliotecario', x: bx - 5.5, y: by, z: bz + 0.5 },
+    { type: 'militar_moderno', x: bx + 5.5, y: by, z: bz + 0.5 }
+  );
+
+  return combined;
 }

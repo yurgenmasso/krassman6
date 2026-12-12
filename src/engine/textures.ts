@@ -2,14 +2,18 @@ import * as THREE from 'three';
 import { BlockId, CustomBlockDef } from '../types';
 
 /**
- * Ultra-modern next-gen 34x34 procedural voxel texture atlas (10x10 = 100 tiles, 340x340 px).
- * Features rich contrast, soft shading, crisp bricks with clean mortar, translucent light-blue glass
- * with diagonal reflections, grained wood, lush foliage/grass, 2-block-tall doors (4-pane 2x2 blue
- * windows + vertical black handle), and 20 Custom Block slots (native 34x34, legacy 16x16 compatible).
+ * Ultra-Realistic 64x64 Procedural Minecraft-Style Voxel Texture Atlas (10x12 = 120 tiles, 640x768 px).
+ * Uses direct ImageData pixel writing for <25ms startup on Android and single-atlas GPU batching.
+ * Features:
+ * - Micro-relief lighting, woodgrain fibers, porous concrete aggregate, stone strata, mortar shadows,
+ *   detailed grass/foliage depth, brushed metals with rivets, translucent glass with reflections
+ * - Dedicated Crafting Table (brown wood + dark gray hammer on left + yellow tool/ruler on right)
+ * - Concrete City Road tile + 16 Colored Concrete blocks
+ * - Full 34x34 (and legacy 16x16) Custom Block Creator compatibility on slots 80..99
  */
 export const ATLAS_COLS = 10;
 export const ATLAS_ROWS = 12;
-export const TILE_SIZE = 34;
+export const TILE_SIZE = 64;
 
 export enum TileIndex {
   GrassTop = 0,
@@ -109,150 +113,232 @@ export enum TileIndex {
   ConcretePink = 113,
   ConcreteMagenta = 114,
   ConcreteBrown = 115,
+  // 2.3.0 Dedicated Crafting Table & City Concrete Road (116..118)
+  CraftingTableSide = 116,
+  CraftingTableTop = 117,
+  RoadConcrete = 118,
 }
 
-function seededRand(seed: number) {
-  let s = seed % 2147483647;
-  if (s <= 0) s += 2147483646;
-  return () => {
-    s = (s * 16807) % 2147483647;
-    return (s - 1) / 2147483646;
-  };
+type RGBA = [number, number, number, number];
+
+function hexToRgba(hex: string, alpha = 255): RGBA {
+  const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+  const v = parseInt(clean, 16);
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255, alpha];
 }
 
-function drawTile(
-  ctx: CanvasRenderingContext2D,
-  tileIdx: number,
-  painter: (px: (x: number, y: number, c: string) => void, rand: () => number) => void
-) {
-  const ox = (tileIdx % ATLAS_COLS) * TILE_SIZE;
-  const oy = Math.floor(tileIdx / ATLAS_COLS) * TILE_SIZE;
-  const rand = seededRand((tileIdx + 1) * 7919);
-  const px = (x: number, y: number, c: string) => {
-    if (x < 0 || x >= TILE_SIZE || y < 0 || y >= TILE_SIZE) return;
-    ctx.fillStyle = c;
-    ctx.fillRect(ox + x, oy + y, 1, 1);
-  };
-  painter(px, rand);
+function shadeRgba(c: RGBA, factor: number): RGBA {
+  return [
+    Math.max(0, Math.min(255, Math.round(c[0] * factor))),
+    Math.max(0, Math.min(255, Math.round(c[1] * factor))),
+    Math.max(0, Math.min(255, Math.round(c[2] * factor))),
+    c[3],
+  ];
+}
+
+function mixRgba(a: RGBA, b: RGBA, t: number): RGBA {
+  const k = Math.max(0, Math.min(1, t));
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * k),
+    Math.round(a[1] + (b[1] - a[1]) * k),
+    Math.round(a[2] + (b[2] - a[2]) * k),
+    Math.round(a[3] + (b[3] - a[3]) * k),
+  ];
 }
 
 function hashTile(x: number, y: number, seed: number): number {
   let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041);
-  n = (n ^ (n >>> 13)) * 1274126177;
+  n = (n ^ (n >>> 13)) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
   return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
 }
 
-/**
- * Realistic Minecraft-inspired voxel block with clustered mineral micro-grain & clean bevels.
- */
-function drawModernBlock(
-  ctx: CanvasRenderingContext2D,
+function smoothNoise(x: number, y: number, seed: number): number {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const xf = x - xi;
+  const yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf);
+  const v = yf * yf * (3 - 2 * yf);
+  const a = hashTile(xi, yi, seed);
+  const b = hashTile(xi + 1, yi, seed);
+  const c = hashTile(xi, yi + 1, seed);
+  const d = hashTile(xi + 1, yi + 1, seed);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+
+function fbmTile(x: number, y: number, seed: number): number {
+  return (
+    smoothNoise(x * 0.12, y * 0.12, seed) * 0.52 +
+    smoothNoise(x * 0.28, y * 0.28, seed + 17) * 0.31 +
+    hashTile(x >> 1, y >> 1, seed + 53) * 0.17
+  );
+}
+
+class AtlasBuffer {
+  public readonly width = ATLAS_COLS * TILE_SIZE;
+  public readonly height = ATLAS_ROWS * TILE_SIZE;
+  public readonly data: Uint8ClampedArray;
+  public readonly imageData: ImageData;
+
+  constructor(ctx: CanvasRenderingContext2D) {
+    this.imageData = ctx.createImageData(this.width, this.height);
+    this.data = this.imageData.data;
+  }
+
+  public drawTile(
+    tileIdx: number,
+    painter: (setPx: (x: number, y: number, c: RGBA) => void, seed: number) => void
+  ) {
+    const ox = (tileIdx % ATLAS_COLS) * TILE_SIZE;
+    const oy = Math.floor(tileIdx / ATLAS_COLS) * TILE_SIZE;
+    const w = this.width;
+    const buf = this.data;
+    const setPx = (x: number, y: number, c: RGBA) => {
+      if (x < 0 || x >= TILE_SIZE || y < 0 || y >= TILE_SIZE) return;
+      const i = ((oy + y) * w + (ox + x)) * 4;
+      buf[i] = c[0];
+      buf[i + 1] = c[1];
+      buf[i + 2] = c[2];
+      buf[i + 3] = c[3];
+    };
+    painter(setPx, (tileIdx + 1) * 7919);
+  }
+}
+
+function drawMicroReliefBlock(
+  atlas: AtlasBuffer,
   idx: number,
-  tones: string[],
-  bevelLight?: string,
-  bevelDark?: string
+  baseHex: string,
+  darkHex: string,
+  lightHex: string,
+  relief = 0.22,
+  bevel = true
 ) {
-  drawTile(ctx, idx, (px, rand) => {
-    const N = TILE_SIZE;
-    for (let y = 0; y < N; y++) {
-      for (let x = 0; x < N; x++) {
-        if (bevelLight && (x === 0 || y === 0)) {
-          px(x, y, bevelLight);
-        } else if (bevelDark && (x === N - 1 || y === N - 1)) {
-          px(x, y, bevelDark);
-        } else if (bevelLight && (x === 1 || y === 1) && rand() > 0.55) {
-          px(x, y, bevelLight);
-        } else {
-          // Layered 2x2 macro cluster + 1x1 micro-grain for crisp realistic Minecraft texture depth
-          const macro = hashTile(x >> 1, y >> 1, idx * 31 + 7);
-          const strata = Math.sin(x * 0.25 + y * 0.45) * 0.12 + 0.12;
-          const micro = rand() * 0.38;
-          const v = Math.max(0, Math.min(0.999, macro * 0.52 + micro + strata * 0.45));
-          const pick = Math.floor(v * tones.length);
-          px(x, y, tones[Math.max(0, Math.min(tones.length - 1, pick))]);
+  const base = hexToRgba(baseHex);
+  const dark = hexToRgba(darkHex);
+  const light = hexToRgba(lightHex);
+  atlas.drawTile(idx, (px, seed) => {
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        // Snap micro-detail to 2x2 crisp Minecraft-style sub-pixels with 1px fine micro-grain
+        const sx = x >> 1;
+        const sy = y >> 1;
+        const h = fbmTile(sx * 2, sy * 2, seed);
+        const hL = fbmTile((sx - 1) * 2, sy * 2, seed);
+        const hU = fbmTile(sx * 2, (sy - 1) * 2, seed);
+        const slope = (h - hL + (h - hU)) * relief * 2.2;
+        const grain = (hashTile(x, y, seed + 101) - 0.5) * 0.14;
+
+        let col = h < 0.45 ? mixRgba(dark, base, h / 0.45) : mixRgba(base, light, (h - 0.45) / 0.55);
+        col = shadeRgba(col, 1 + slope + grain);
+
+        if (bevel) {
+          if (x === 0 || y === 0) col = shadeRgba(col, 1.14);
+          else if (x === TILE_SIZE - 1 || y === TILE_SIZE - 1) col = shadeRgba(col, 0.8);
+          else if (x === 1 || y === 1) col = shadeRgba(col, 1.05);
         }
+        px(x, y, col);
       }
     }
   });
 }
 
-/**
- * Realistic Minecraft-style matte colored concrete with fine mineral aggregate & troweled sheen.
- */
-function drawConcrete34(
-  ctx: CanvasRenderingContext2D,
+function drawConcrete64(
+  atlas: AtlasBuffer,
   idx: number,
-  base: string,
-  light: string,
-  mid: string,
-  dark: string,
-  speck: string
+  baseHex: string,
+  lightHex: string,
+  darkHex: string
 ) {
-  const palette = [dark, base, base, mid, light];
-  drawTile(ctx, idx, (px, rand) => {
-    const N = TILE_SIZE;
-    for (let y = 0; y < N; y++) {
-      for (let x = 0; x < N; x++) {
-        if (x === 0 || y === 0) {
-          px(x, y, rand() > 0.3 ? light : base);
-          continue;
-        }
-        if (x === N - 1 || y === N - 1) {
-          px(x, y, rand() > 0.3 ? dark : mid);
-          continue;
-        }
-        const r = rand();
-        if (r > 0.965) {
-          px(x, y, speck);
-        } else {
-          const cluster = hashTile(x >> 1, y >> 1, idx * 97 + 13);
-          const trowel = (Math.sin(x * 0.28 + cluster * 3.1) + 1) * 0.12;
-          const t = Math.max(0, Math.min(0.999, cluster * 0.58 + r * 0.28 + trowel));
-          px(x, y, palette[Math.floor(t * palette.length)]);
-        }
+  const base = hexToRgba(baseHex);
+  const light = hexToRgba(lightHex);
+  const dark = hexToRgba(darkHex);
+  atlas.drawTile(idx, (px, seed) => {
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        // Porous troweled concrete with fine mineral aggregate & crisp subtle Minecraft border
+        const n = fbmTile(x * 0.9, y * 0.9, seed);
+        const pore = hashTile(x, y, seed + 303);
+        let col = n < 0.5 ? mixRgba(dark, base, n * 2) : mixRgba(base, light, (n - 0.5) * 2);
+        if (pore > 0.955) col = shadeRgba(col, 1.15);
+        else if (pore < 0.04) col = shadeRgba(col, 0.82);
+        else col = shadeRgba(col, 0.96 + pore * 0.08);
+
+        if (x === 0 || y === 0) col = shadeRgba(col, 1.08);
+        else if (x === TILE_SIZE - 1 || y === TILE_SIZE - 1) col = shadeRgba(col, 0.88);
+        px(x, y, col);
       }
     }
   });
 }
 
-function drawOre34(ctx: CanvasRenderingContext2D, idx: number, gemColors: string[]) {
-  drawTile(ctx, idx, (px, rand) => {
-    const stone = ['#64748b', '#7b8aa0', '#94a3b8', '#4e5d73', '#8596ad'];
-    const spots = [
-      [8, 9, 4.4],
-      [24, 11, 5.0],
-      [14, 24, 4.6],
-      [26, 26, 3.8],
-    ];
+function drawOre64(atlas: AtlasBuffer, idx: number, gemHex: string, gemHiHex: string, gemDarkHex: string) {
+  const stoneBase = hexToRgba('#7b8aa0');
+  const stoneDark = hexToRgba('#475569');
+  const stoneLight = hexToRgba('#94a3b8');
+  const gem = hexToRgba(gemHex);
+  const gemHi = hexToRgba(gemHiHex);
+  const gemDark = hexToRgba(gemDarkHex);
+
+  const clusters = [
+    [14, 15, 7.5],
+    [45, 19, 8.5],
+    [25, 44, 8.0],
+    [49, 48, 6.8],
+    [13, 50, 5.2],
+  ];
+
+  atlas.drawTile(idx, (px, seed) => {
     for (let y = 0; y < TILE_SIZE; y++) {
       for (let x = 0; x < TILE_SIZE; x++) {
         let inGem = false;
-        let rim = false;
-        for (const [sx, sy, sr] of spots) {
-          const d = Math.hypot(x - sx, y - sy);
-          if (d < sr) { inGem = true; break; }
-          if (d < sr + 1.15) rim = true;
+        let isRim = false;
+        let gx = 0;
+        let gy = 0;
+        for (const [cx, cy, cr] of clusters) {
+          const jitter = (hashTile(x >> 2, y >> 2, seed + cx) - 0.5) * 2.8;
+          const d = Math.hypot(x - cx, y - cy) + jitter;
+          if (d < cr) {
+            inGem = true;
+            gx = x - cx;
+            gy = y - cy;
+            break;
+          }
+          if (d < cr + 2.0) isRim = true;
         }
-        if (inGem && rand() > 0.18) {
-          px(x, y, gemColors[Math.floor(rand() * gemColors.length)]);
-        } else if (rim && rand() > 0.4) {
-          px(x, y, '#334155');
+
+        if (inGem) {
+          const facet = gx + gy;
+          const col = facet < -2 ? gemHi : facet > 2.5 ? gemDark : gem;
+          px(x, y, shadeRgba(col, 0.92 + hashTile(x >> 1, y >> 1, seed + 9) * 0.18));
         } else {
-          px(x, y, stone[Math.floor(rand() * stone.length)]);
+          const h = fbmTile((x >> 1) * 2, (y >> 1) * 2, seed);
+          let col = h < 0.5 ? mixRgba(stoneDark, stoneBase, h * 2) : mixRgba(stoneBase, stoneLight, (h - 0.5) * 2);
+          if (isRim) col = shadeRgba(col, 0.65);
+          else col = shadeRgba(col, 0.94 + hashTile(x, y, seed + 33) * 0.12);
+          px(x, y, col);
         }
       }
     }
   });
 }
 
-function drawLiquid34(ctx: CanvasRenderingContext2D, idx: number, tones: string[], ripple: string) {
-  drawTile(ctx, idx, (px, rand) => {
+function drawLiquid64(atlas: AtlasBuffer, idx: number, baseHex: string, deepHex: string, rippleHex: string, alpha = 210) {
+  const base = hexToRgba(baseHex, alpha);
+  const deep = hexToRgba(deepHex, alpha);
+  const rip = hexToRgba(rippleHex, Math.min(255, alpha + 35));
+  atlas.drawTile(idx, (px, seed) => {
     for (let y = 0; y < TILE_SIZE; y++) {
       for (let x = 0; x < TILE_SIZE; x++) {
-        const wave =
-          ((y === 5 || y === 6 || y === 17 || y === 18) && (x + y) % 9 < 5) ||
-          ((y === 28 || y === 29) && (x + 3) % 8 < 4);
-        px(x, y, wave ? ripple : tones[Math.floor(rand() * tones.length)]);
+        const w1 = Math.sin(x * 0.24 + Math.sin(y * 0.18) * 1.8);
+        const w2 = Math.cos(y * 0.32 + x * 0.12);
+        const n = fbmTile(x, y, seed);
+        if (w1 > 0.78 && (y % 16 < 4)) {
+          px(x, y, rip);
+        } else {
+          px(x, y, mixRgba(deep, base, Math.max(0, Math.min(1, n * 0.7 + (w2 + 1) * 0.18))));
+        }
       }
     }
   });
@@ -271,498 +357,736 @@ export function createVoxelAtlas(): VoxelAtlasBundle {
   canvas.width = ATLAS_COLS * TILE_SIZE;
   canvas.height = ATLAS_ROWS * TILE_SIZE;
   const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const atlas = new AtlasBuffer(ctx);
 
-  // Rich Modern Grass & Irradiated Yellow Grass
-  drawTile(ctx, TileIndex.GrassTop, (px, rand) => {
-    const tones = ['#22c55e', '#16a34a', '#4ade80', '#15803d', '#34d399'];
+  // 1. Ultra-Realistic Minecraft Grass Top & Irradiated Grass Top
+  const grassDark = hexToRgba('#14532d');
+  const grassMid = hexToRgba('#16a34a');
+  const grassBright = hexToRgba('#4ade80');
+  const grassTip = hexToRgba('#86efac');
+  atlas.drawTile(TileIndex.GrassTop, (px, seed) => {
     for (let y = 0; y < TILE_SIZE; y++) {
       for (let x = 0; x < TILE_SIZE; x++) {
-        if (x === 0 || y === 0) px(x, y, '#86efac');
-        else if (x === TILE_SIZE - 1 || y === TILE_SIZE - 1) px(x, y, '#14532d');
-        else {
-          const blade = (x * 3 + y * 5) % 11 === 0;
-          px(x, y, blade ? '#86efac' : tones[Math.floor(rand() * tones.length)]);
+        const h = fbmTile((x >> 1) * 2, (y >> 1) * 2, seed);
+        const blade = hashTile(x >> 1, y, seed + 51);
+        let col = h < 0.48 ? mixRgba(grassDark, grassMid, h / 0.48) : mixRgba(grassMid, grassBright, (h - 0.48) / 0.52);
+        if (blade > 0.84) col = mixRgba(col, grassTip, 0.55);
+        else if (blade < 0.12) col = shadeRgba(col, 0.78);
+        if (x === 0 || y === 0) col = shadeRgba(col, 1.1);
+        else if (x === TILE_SIZE - 1 || y === TILE_SIZE - 1) col = shadeRgba(col, 0.82);
+        px(x, y, col);
+      }
+    }
+  });
+
+  drawMicroReliefBlock(atlas, TileIndex.IrradiatedGrassTop, '#eab308', '#854d0e', '#fef08a', 0.25);
+
+  // 2. Dirt with realistic soil clods & tiny embedded pebbles
+  const dirtDark = hexToRgba('#4a2107');
+  const dirtMid = hexToRgba('#78350f');
+  const dirtLight = hexToRgba('#9a5018');
+  const pebbleCol = hexToRgba('#94a3b8');
+  atlas.drawTile(TileIndex.Dirt, (px, seed) => {
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const clod = fbmTile((x >> 1) * 2, (y >> 1) * 2, seed);
+        const peb = hashTile(x >> 2, y >> 2, seed + 409);
+        let col = clod < 0.5 ? mixRgba(dirtDark, dirtMid, clod * 2) : mixRgba(dirtMid, dirtLight, (clod - 0.5) * 2);
+        if (peb > 0.945) col = mixRgba(col, pebbleCol, 0.72);
+        else col = shadeRgba(col, 0.9 + hashTile(x, y, seed + 12) * 0.2);
+        px(x, y, col);
+      }
+    }
+  });
+
+  // Farmland rich moist soil furrows
+  atlas.drawTile(TileIndex.Farmland, (px, seed) => {
+    const moist = hexToRgba('#3b1a06');
+    const ridge = hexToRgba('#78350f');
+    const hi = hexToRgba('#92400e');
+    for (let y = 0; y < TILE_SIZE; y++) {
+      const m = y % 12;
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const g = 0.9 + hashTile(x, y, seed) * 0.2;
+        if (m < 3) px(x, y, shadeRgba(moist, g));
+        else if (m === 3 || m === 4) px(x, y, shadeRgba(hi, g));
+        else px(x, y, shadeRgba(ridge, g));
+      }
+    }
+  });
+
+  // Grass Side & Irradiated Grass Side with organic overhanging turf + drop shadow
+  const drawGrassSide = (idx: number, gDark: RGBA, gMid: RGBA, gBright: RGBA) => {
+    atlas.drawTile(idx, (px, seed) => {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const overhang = 13 + Math.round(Math.sin(x * 0.35) * 4.5 + Math.cos(x * 0.75) * 2.2);
+        for (let y = 0; y < TILE_SIZE; y++) {
+          const g = 0.9 + hashTile(x, y, seed + 19) * 0.2;
+          if (y < overhang) {
+            const h = fbmTile(x, y, seed);
+            let col = h < 0.5 ? mixRgba(gDark, gMid, h * 2) : mixRgba(gMid, gBright, (h - 0.5) * 2);
+            if (y < 2) col = shadeRgba(col, 1.15);
+            px(x, y, shadeRgba(col, g));
+          } else if (y < overhang + 2) {
+            px(x, y, shadeRgba(dirtDark, 0.75));
+          } else {
+            const clod = fbmTile((x >> 1) * 2, (y >> 1) * 2, seed + 77);
+            let col = clod < 0.5 ? mixRgba(dirtDark, dirtMid, clod * 2) : mixRgba(dirtMid, dirtLight, (clod - 0.5) * 2);
+            if (hashTile(x >> 2, y >> 2, seed + 511) > 0.95) col = mixRgba(col, pebbleCol, 0.65);
+            px(x, y, shadeRgba(col, g));
+          }
+        }
+      }
+    });
+  };
+  drawGrassSide(TileIndex.GrassSide, grassDark, grassMid, grassBright);
+  drawGrassSide(TileIndex.IrradiatedGrassSide, hexToRgba('#854d0e'), hexToRgba('#ca8a04'), hexToRgba('#facc15'));
+
+  // 3. Stone (geological horizontal strata + micro-cracks) & Cobblestone (beveled stones + dark mortar)
+  atlas.drawTile(TileIndex.Stone, (px, seed) => {
+    const sDark = hexToRgba('#475569');
+    const sMid = hexToRgba('#7b8aa0');
+    const sLight = hexToRgba('#a8b7ca');
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const strata = fbmTile(x * 0.45, y * 1.15, seed);
+        const micro = hashTile(x, y, seed + 31);
+        const crack = y % 16 === 7 && (x + y * 2) % 24 < 8 && strata < 0.42;
+        let col = strata < 0.48 ? mixRgba(sDark, sMid, strata / 0.48) : mixRgba(sMid, sLight, (strata - 0.48) / 0.52);
+        if (crack) col = shadeRgba(col, 0.65);
+        else col = shadeRgba(col, 0.92 + micro * 0.16);
+        if (x === 0 || y === 0) col = shadeRgba(col, 1.08);
+        else if (x === TILE_SIZE - 1 || y === TILE_SIZE - 1) col = shadeRgba(col, 0.85);
+        px(x, y, col);
+      }
+    }
+  });
+
+  atlas.drawTile(TileIndex.Cobble, (px, seed) => {
+    const mortar = hexToRgba('#1e293b');
+    const cMid = hexToRgba('#64748b');
+    const cLight = hexToRgba('#94a3b8');
+    const cDark = hexToRgba('#475569');
+    for (let y = 0; y < TILE_SIZE; y++) {
+      const row = Math.floor(y / 16);
+      const ly = y % 16;
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const lx = row % 2 === 0 ? x % 21 : (x + 10) % 21;
+        const isMortar = ly <= 1 || lx <= 1;
+        if (isMortar) {
+          px(x, y, shadeRgba(mortar, 0.9 + hashTile(x, y, seed) * 0.2));
+        } else {
+          const n = fbmTile(x, y, seed + row * 19);
+          let col = n < 0.5 ? mixRgba(cDark, cMid, n * 2) : mixRgba(cMid, cLight, (n - 0.5) * 2);
+          if (ly <= 3 || lx <= 3) col = shadeRgba(col, 1.2);
+          else if (ly >= 14 || lx >= 19) col = shadeRgba(col, 0.72);
+          px(x, y, shadeRgba(col, 0.94 + hashTile(x, y, seed + 5) * 0.12));
         }
       }
     }
   });
 
-  drawTile(ctx, TileIndex.IrradiatedGrassTop, (px, rand) => {
-    const tones = ['#facc15', '#eab308', '#ca8a04', '#d97706', '#fde047'];
-    for (let y = 0; y < TILE_SIZE; y++) {
-      for (let x = 0; x < TILE_SIZE; x++) {
-        if (x === 0 || y === 0) px(x, y, '#fef08a');
-        else if (x === TILE_SIZE - 1 || y === TILE_SIZE - 1) px(x, y, '#854d0e');
-        else px(x, y, tones[Math.floor(rand() * tones.length)]);
-      }
-    }
-  });
-
-  // Realistic Minecraft-style Dirt with embedded pebbles & earthy grain
-  drawTile(ctx, TileIndex.Dirt, (px, rand) => {
-    const tones = ['#6b3410', '#78350f', '#854d0e', '#5c2b0c', '#92400e'];
-    for (let y = 0; y < TILE_SIZE; y++) {
-      for (let x = 0; x < TILE_SIZE; x++) {
-        const pebble = hashTile(x >> 1, y >> 1, 404);
-        if (pebble > 0.93) px(x, y, '#94a3b8');
-        else if (pebble > 0.88) px(x, y, '#451a03');
-        else {
-          const v = Math.min(0.999, hashTile(x >> 1, y >> 1, 77) * 0.55 + rand() * 0.45);
-          px(x, y, tones[Math.floor(v * tones.length)]);
-        }
-      }
-    }
-  });
-
-  // Farmland furrows
-  drawTile(ctx, TileIndex.Farmland, (px, rand) => {
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++)
-        px(x, y, y % 6 < 2 ? '#3b1a06' : y % 6 === 2 ? '#854d0e' : rand() > 0.5 ? '#5c2e0e' : '#78350f');
-  });
-
-  drawTile(ctx, TileIndex.GrassSide, (px, rand) => {
-    const dirt = ['#78350f', '#92400e', '#6b3410', '#5c2b0c'];
-    const grass = ['#22c55e', '#16a34a', '#4ade80', '#34d399'];
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++) {
-        const overhang = 7 + Math.floor(Math.sin(x * 0.55) * 2.4 + Math.cos(x * 1.1) * 0.9);
-        if (y === 0) px(x, y, '#86efac');
-        else if (y < overhang) px(x, y, grass[Math.floor(rand() * grass.length)]);
-        else if (y === overhang) px(x, y, '#14532d'); // soft overhang shadow
-        else px(x, y, dirt[Math.floor(rand() * dirt.length)]);
-      }
-  });
-
-  drawTile(ctx, TileIndex.IrradiatedGrassSide, (px, rand) => {
-    const dirt = ['#78350f', '#6b3410', '#5c2b0c'];
-    const radGrass = ['#facc15', '#eab308', '#ca8a04', '#d97706'];
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++) {
-        const overhang = 7 + Math.floor(Math.sin(x * 0.55) * 2.4);
-        if (y === 0) px(x, y, '#fef08a');
-        else if (y < overhang) px(x, y, radGrass[Math.floor(rand() * radGrass.length)]);
-        else if (y === overhang) px(x, y, '#854d0e');
-        else px(x, y, dirt[Math.floor(rand() * dirt.length)]);
-      }
-  });
-
-  // Realistic Minecraft-style Stone (layered horizontal strata & fractures) & Cobble
-  drawTile(ctx, TileIndex.Stone, (px, rand) => {
-    const tones = ['#64748b', '#7b8aa0', '#94a3b8', '#8393a8', '#566478', '#a8b7ca'];
-    for (let y = 0; y < TILE_SIZE; y++) {
-      for (let x = 0; x < TILE_SIZE; x++) {
-        const strata = hashTile(x >> 2, y >> 1, 606);
-        const micro = rand();
-        const crack = (y % 9 === 4 && (x + y * 2) % 13 < 4 && strata < 0.32);
-        if (x === 0 || y === 0) px(x, y, '#cbd5e1');
-        else if (x === TILE_SIZE - 1 || y === TILE_SIZE - 1) px(x, y, '#475569');
-        else if (crack) px(x, y, '#475569');
-        else {
-          const pick = Math.floor(Math.min(0.999, strata * 0.65 + micro * 0.35) * tones.length);
-          px(x, y, tones[pick]);
-        }
-      }
-    }
-  });
-  drawTile(ctx, TileIndex.Cobble, (px, rand) => {
-    const tones = ['#64748b', '#526075', '#94a3b8', '#7b8aa0'];
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++) {
-        const row = Math.floor(y / 8);
-        const m = y % 8 === 0 || (row % 2 === 0 ? x % 11 === 0 : (x + 5) % 11 === 0);
-        const hi = y % 8 === 1 || (row % 2 === 0 ? x % 11 === 1 : (x + 5) % 11 === 1);
-        px(x, y, m ? '#1e293b' : hi ? '#cbd5e1' : tones[Math.floor(rand() * tones.length)]);
-      }
-  });
-
-  // Crisp Grained Woods & Planks
-  drawTile(ctx, TileIndex.WoodSide, (px, rand) => {
-    const tones = ['#5c2e0e', '#78350f', '#451a03', '#6b3410', '#854d0e'];
-    for (let x = 0; x < TILE_SIZE; x++) {
-      const baseIdx = Math.floor((x + Math.sin(x * 0.7)) / 2) % tones.length;
+  // 4. Wood Bark (flowing vertical bark ridges), Wood Top (growth rings) & Grained Planks
+  const drawBark = (idx: number, darkHex: string, midHex: string, hiHex: string) => {
+    const d = hexToRgba(darkHex);
+    const m = hexToRgba(midHex);
+    const l = hexToRgba(hiHex);
+    atlas.drawTile(idx, (px, seed) => {
       for (let y = 0; y < TILE_SIZE; y++) {
-        const ridge = (x % 5 === 0) && (y % 7 !== 0);
-        const hi = (x % 5 === 1) && (y % 9 < 5);
-        px(x, y, ridge ? '#3b1603' : hi ? '#92400e' : rand() > 0.85 ? tones[Math.floor(rand() * tones.length)] : tones[Math.abs(baseIdx)]);
+        for (let x = 0; x < TILE_SIZE; x++) {
+          const ridge = Math.sin(x * 0.58 + fbmTile(x * 0.3, y * 0.15, seed) * 4.2);
+          const fiber = hashTile(x, y >> 1, seed + 99);
+          let col = ridge < -0.25 ? d : ridge > 0.45 ? l : m;
+          col = shadeRgba(col, 0.88 + fiber * 0.24);
+          px(x, y, col);
+        }
       }
-    }
-  });
-  drawTile(ctx, TileIndex.WoodTop, (px) => {
+    });
+  };
+  drawBark(TileIndex.WoodSide, '#3b1603', '#6b3410', '#92400e');
+  drawBark(TileIndex.PineWood, '#1f0d03', '#3f1d0b', '#5c2b0c');
+  drawBark(TileIndex.PalmWood, '#713f12', '#a16207', '#ca8a04');
+
+  atlas.drawTile(TileIndex.WoodTop, (px, seed) => {
     const c = (TILE_SIZE - 1) / 2;
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++) {
-        const d = Math.hypot(x - c, y - c);
-        if (d > 14.5) px(x, y, '#451a03');
-        else if (d > 13) px(x, y, '#78350f');
-        else px(x, y, Math.floor(d / 2.2) % 2 === 0 ? '#e59326' : '#b45309');
-      }
-  });
-  drawModernBlock(ctx, TileIndex.PineWood, ['#3f1d0b', '#451a03', '#291002', '#52250e'], '#6b3410', '#1c0a00');
-  drawModernBlock(ctx, TileIndex.PalmWood, ['#a16207', '#854d0e', '#ca8a04', '#b45309'], '#facc15', '#713f12');
-
-  drawTile(ctx, TileIndex.Planks, (px, rand) => {
-    const tones = ['#d97706', '#c26a08', '#e59326', '#b45309'];
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++) {
-        const row = Math.floor(y / 8);
-        const groove = y % 8 === 0 || (row % 2 === 0 && x === 16) || (row % 2 === 1 && (x === 0 || x === 33));
-        const hi = y % 8 === 1;
-        const grain = (x + row * 7) % 13 === 0 && y % 8 > 2;
-        px(x, y, groove ? '#5c2e0e' : hi ? '#f5b041' : grain ? '#9a4a06' : tones[Math.floor(rand() * tones.length)]);
-      }
-  });
-
-  // Lush Rich Foliage + Apple Leaves
-  drawTile(ctx, TileIndex.Leaves, (px, rand) => {
-    const greens = ['#15803d', '#16a34a', '#22c55e', '#166534', '#14532d'];
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++) {
-        const cluster = ((x >> 1) + (y >> 1)) % 3 === 0;
-        px(x, y, cluster && rand() > 0.45 ? '#4ade80' : greens[Math.floor(rand() * greens.length)]);
-      }
-  });
-  drawTile(ctx, TileIndex.AppleLeaves, (px, rand) => {
-    const greens = ['#15803d', '#16a34a', '#22c55e', '#166534', '#4ade80'];
+    const bark = hexToRgba('#451a03');
+    const ringA = hexToRgba('#e59326');
+    const ringB = hexToRgba('#b45309');
     for (let y = 0; y < TILE_SIZE; y++) {
       for (let x = 0; x < TILE_SIZE; x++) {
-        const a1 = Math.hypot(x - 9, y - 10) < 3.8;
-        const a2 = Math.hypot(x - 24, y - 20) < 3.8;
-        const a3 = Math.hypot(x - 11, y - 25) < 3.4;
-        if (a1 || a2 || a3) {
-          px(x, y, (x + y) % 5 === 0 ? '#fecaca' : '#dc2626');
+        const d = Math.hypot(x - c, y - c) + (fbmTile(x * 0.4, y * 0.4, seed) - 0.5) * 2.5;
+        const g = 0.92 + hashTile(x, y, seed + 7) * 0.16;
+        if (d > 27) px(x, y, shadeRgba(bark, g));
+        else px(x, y, shadeRgba(Math.floor(d / 3.8) % 2 === 0 ? ringA : ringB, g));
+      }
+    }
+  });
+
+  atlas.drawTile(TileIndex.Planks, (px, seed) => {
+    const groove = hexToRgba('#4a2007');
+    const pDark = hexToRgba('#b45309');
+    const pMid = hexToRgba('#d97706');
+    const pLight = hexToRgba('#f5b041');
+    for (let y = 0; y < TILE_SIZE; y++) {
+      const row = Math.floor(y / 16);
+      const ly = y % 16;
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const seam = ly === 0 || (row % 2 === 0 && x === 31) || (row % 2 === 1 && (x === 0 || x === 63));
+        if (seam) {
+          px(x, y, groove);
         } else {
-          px(x, y, greens[Math.floor(rand() * greens.length)]);
+          const grain = fbmTile(x * 0.25, y * 1.4, seed + row * 41);
+          let col = grain < 0.5 ? mixRgba(pDark, pMid, grain * 2) : mixRgba(pMid, pLight, (grain - 0.5) * 2);
+          if (ly === 1 || ly === 2) col = shadeRgba(col, 1.15);
+          else if (ly === 15) col = shadeRgba(col, 0.78);
+          px(x, y, shadeRgba(col, 0.95 + hashTile(x, y, seed) * 0.1));
         }
       }
     }
   });
-  drawModernBlock(ctx, TileIndex.PineLeaves, ['#0f766e', '#115e59', '#134e4a', '#e2e8f0'], '#5eead4', '#042f2e');
-  drawModernBlock(ctx, TileIndex.PalmLeaves, ['#65a30d', '#4d7c0f', '#84cc16', '#3f6212'], '#a3e635', '#365314');
 
-  // Realistic Sand with wind-rippled desert micro-grain
-  drawTile(ctx, TileIndex.Sand, (px, rand) => {
-    const tones = ['#eab308', '#facc15', '#fde047', '#fef08a', '#e5c158'];
+  // 5. Lush Detailed Foliage & Apple Leaves
+  const drawFoliage = (idx: number, darkHex: string, midHex: string, hiHex: string, withApples = false) => {
+    const d = hexToRgba(darkHex);
+    const m = hexToRgba(midHex);
+    const l = hexToRgba(hiHex);
+    const apple = hexToRgba('#dc2626');
+    const appleHi = hexToRgba('#fecaca');
+    const apples = [
+      [16, 18, 6.2],
+      [46, 36, 6.5],
+      [20, 48, 5.8],
+    ];
+    atlas.drawTile(idx, (px, seed) => {
+      for (let y = 0; y < TILE_SIZE; y++) {
+        for (let x = 0; x < TILE_SIZE; x++) {
+          if (withApples) {
+            let hitApple = false;
+            for (const [ax, ay, ar] of apples) {
+              const dist = Math.hypot(x - ax, y - ay);
+              if (dist < ar) {
+                px(x, y, x - ax < -1.5 && y - ay < -1.5 ? appleHi : shadeRgba(apple, 1 - dist / (ar * 2.4)));
+                hitApple = true;
+                break;
+              }
+            }
+            if (hitApple) continue;
+          }
+          const cluster = fbmTile((x >> 1) * 2.5, (y >> 1) * 2.5, seed);
+          const leaf = hashTile(x >> 2, y >> 2, seed + 19);
+          let col = cluster < 0.45 ? mixRgba(d, m, cluster / 0.45) : mixRgba(m, l, (cluster - 0.45) / 0.55);
+          if (leaf < 0.22) col = shadeRgba(col, 0.72);
+          else if (leaf > 0.82) col = shadeRgba(col, 1.18);
+          px(x, y, col);
+        }
+      }
+    });
+  };
+  drawFoliage(TileIndex.Leaves, '#14532d', '#16a34a', '#4ade80', false);
+  drawFoliage(TileIndex.AppleLeaves, '#14532d', '#16a34a', '#4ade80', true);
+  drawFoliage(TileIndex.PineLeaves, '#042f2e', '#0f766e', '#5eead4', false);
+  drawFoliage(TileIndex.PalmLeaves, '#365314', '#65a30d', '#a3e635', false);
+
+  // 6. Sand (wind ripples + quartz grain), Snow & Translucent Ice
+  atlas.drawTile(TileIndex.Sand, (px, seed) => {
+    const sDark = hexToRgba('#d4a017');
+    const sMid = hexToRgba('#facc15');
+    const sLight = hexToRgba('#fef08a');
     for (let y = 0; y < TILE_SIZE; y++) {
       for (let x = 0; x < TILE_SIZE; x++) {
-        const ripple = Math.sin(y * 0.55 + Math.sin(x * 0.25) * 1.4);
-        const grain = rand();
-        if (grain > 0.95) px(x, y, '#ca8a04');
-        else if (ripple > 0.65) px(x, y, '#fef9c3');
-        else {
-          const idx = Math.floor(Math.min(0.999, (ripple + 1) * 0.28 + grain * 0.44) * tones.length);
-          px(x, y, tones[idx]);
-        }
+        const ripple = (Math.sin(y * 0.34 + Math.sin(x * 0.16) * 2.2) + 1) * 0.5;
+        const g = hashTile(x, y, seed);
+        let col = ripple < 0.5 ? mixRgba(sDark, sMid, ripple * 2) : mixRgba(sMid, sLight, (ripple - 0.5) * 2);
+        if (g > 0.96) col = hexToRgba('#ffffff');
+        else col = shadeRgba(col, 0.92 + g * 0.16);
+        px(x, y, col);
       }
     }
   });
-  drawModernBlock(ctx, TileIndex.Snow, ['#ffffff', '#f8fafc', '#e2e8f0', '#f1f5f9'], '#ffffff', '#cbd5e1');
+  drawMicroReliefBlock(atlas, TileIndex.Snow, '#f8fafc', '#dbeafe', '#ffffff', 0.12);
 
-  drawTile(ctx, TileIndex.Ice, (px) => {
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++)
-        px(x, y, Math.abs(x - y) <= 1 || x + 9 === y || x - 10 === y ? 'rgba(255,255,255,0.92)' : 'rgba(125,211,252,0.72)');
+  atlas.drawTile(TileIndex.Ice, (px, seed) => {
+    const iceBase = hexToRgba('#7dd3fc', 185);
+    const iceHi = hexToRgba('#ffffff', 235);
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const streak =
+          Math.abs(x - y) <= 2 ||
+          Math.abs(x - y + 18) <= 1 ||
+          Math.abs(x - y - 22) <= 1 ||
+          x < 2 || y < 2 || x >= TILE_SIZE - 2 || y >= TILE_SIZE - 2;
+        px(x, y, streak ? iceHi : shadeRgba(iceBase, 0.95 + hashTile(x >> 1, y >> 1, seed) * 0.1));
+      }
+    }
   });
 
-  // Crisp Modern Brick with clean mortar & soft brick shading
-  drawTile(ctx, TileIndex.Brick, (px, rand) => {
-    const tones = ['#b91c1c', '#a31b1b', '#dc2626', '#c82828'];
+  // 7. Ultra-Crisp Realistic Brick with mortar shadows & clay variation
+  atlas.drawTile(TileIndex.Brick, (px, seed) => {
+    const mortar = hexToRgba('#cbd5e1');
+    const mortarShadow = hexToRgba('#94a3b8');
+    const bDark = hexToRgba('#8f1d1d');
+    const bMid = hexToRgba('#b91c1c');
+    const bLight = hexToRgba('#dc2626');
     for (let y = 0; y < TILE_SIZE; y++) {
-      const row = Math.floor(y / 8);
-      const localY = y % 8;
+      const row = Math.floor(y / 16);
+      const ly = y % 16;
       for (let x = 0; x < TILE_SIZE; x++) {
-        const localX = row % 2 === 0 ? x % 17 : (x + 8) % 17;
-        const mortar = localY === 0 || localX === 0;
-        if (mortar) {
-          px(x, y, '#e2e8f0');
-        } else if (localY === 1 || localX === 1) {
-          px(x, y, '#ef4444'); // crisp top/left highlight
-        } else if (localY === 7) {
-          px(x, y, '#7f1d1d'); // crisp bottom shadow
+        const shift = row % 2 === 0 ? 0 : 16;
+        const bx = (x + shift) % 32;
+        const brickId = Math.floor((x + shift) / 32) + row * 7;
+        if (ly < 2 || bx < 2) {
+          px(x, y, ly === 0 || bx === 0 ? mortarShadow : mortar);
         } else {
-          px(x, y, tones[Math.floor(rand() * tones.length)]);
+          const tint = 0.88 + hashTile(brickId, row, seed) * 0.24;
+          const n = fbmTile(x, y, seed + brickId * 13);
+          let col = n < 0.5 ? mixRgba(bDark, bMid, n * 2) : mixRgba(bMid, bLight, (n - 0.5) * 2);
+          col = shadeRgba(col, tint);
+          if (ly === 2 || bx === 2) col = shadeRgba(col, 1.18);
+          else if (ly === 15 || bx === 31) col = shadeRgba(col, 0.72);
+          px(x, y, col);
         }
       }
     }
   });
 
-  // Translucent Light-Blue Glass with clean frame & diagonal reflection lines
-  drawTile(ctx, TileIndex.Glass, (px) => {
+  // 8. Realistic Glass with beveled frame & diagonal reflections
+  atlas.drawTile(TileIndex.Glass, (px) => {
+    const frame = hexToRgba('#bae6fd', 240);
+    const frameInner = hexToRgba('#38bdf8', 175);
+    const tint = hexToRgba('#7dd3fc', 64);
+    const sheen = hexToRgba('#ffffff', 228);
     for (let y = 0; y < TILE_SIZE; y++) {
       for (let x = 0; x < TILE_SIZE; x++) {
-        if (x < 2 || y < 2 || x >= TILE_SIZE - 2 || y >= TILE_SIZE - 2) {
-          px(x, y, 'rgba(186,230,253,0.95)');
-        } else if (x === 2 || y === 2 || x === TILE_SIZE - 3 || y === TILE_SIZE - 3) {
-          px(x, y, 'rgba(56,189,248,0.65)');
+        if (x < 3 || y < 3 || x >= TILE_SIZE - 3 || y >= TILE_SIZE - 3) {
+          px(x, y, frame);
+        } else if (x === 3 || y === 3 || x === TILE_SIZE - 4 || y === TILE_SIZE - 4) {
+          px(x, y, frameInner);
         } else if (
-          (x + y >= 9 && x + y <= 11 && x >= 4 && x <= 14) ||
-          (x + y >= 15 && x + y <= 16 && x >= 5 && x <= 18) ||
-          (x + y >= 45 && x + y <= 47 && x >= 18 && x <= 29)
+          (x + y >= 17 && x + y <= 21 && x >= 7 && x <= 26) ||
+          (x + y >= 27 && x + y <= 29 && x >= 8 && x <= 32) ||
+          (x + y >= 86 && x + y <= 90 && x >= 34 && x <= 56)
         ) {
-          px(x, y, 'rgba(255,255,255,0.92)');
+          px(x, y, sheen);
         } else {
-          px(x, y, 'rgba(125,211,252,0.26)');
+          px(x, y, tint);
         }
       }
     }
   });
 
-  // 2-BLOCK-TALL DOOR — BOTTOM HALF (brown wood + vertical black handle on right edge)
-  drawTile(ctx, TileIndex.DoorClosed, (px, rand) => {
-    const wood = ['#92400e', '#78350f', '#a14d12', '#85400e'];
+  // 9. 2-Block-Tall Wooden Doors (64x64 with rich grain, 4 glass panes & vertical black handle)
+  const doorWoodA = hexToRgba('#92400e');
+  const doorWoodB = hexToRgba('#78350f');
+  const doorFrame = hexToRgba('#3f1d0b');
+  const doorHandle = hexToRgba('#09090b');
+  const doorHandleHi = hexToRgba('#475569');
+
+  atlas.drawTile(TileIndex.DoorClosed, (px, seed) => {
     for (let y = 0; y < TILE_SIZE; y++) {
       for (let x = 0; x < TILE_SIZE; x++) {
-        const outerFrame = x < 3 || x >= TILE_SIZE - 3 || y >= TILE_SIZE - 3;
-        const recessedPanel = x >= 6 && x <= TILE_SIZE - 7 && y >= 5 && y <= TILE_SIZE - 6;
-        const panelBorder =
-          recessedPanel && (x === 6 || x === TILE_SIZE - 7 || y === 5 || y === TILE_SIZE - 6);
-        // Vertical black handle on the right edge (near top of bottom half)
-        const handle = x >= TILE_SIZE - 8 && x <= TILE_SIZE - 5 && y >= 2 && y <= 13;
-        const handleHi = x === TILE_SIZE - 8 && y >= 3 && y <= 12;
-
-        if (handle) {
-          px(x, y, handleHi ? '#334155' : '#09090b');
-        } else if (outerFrame) {
-          px(x, y, '#3f1d0b');
-        } else if (panelBorder) {
-          px(x, y, '#451a03');
-        } else if (recessedPanel) {
-          px(x, y, x % 5 === 0 ? '#6b2f0b' : '#78350f');
-        } else {
-          px(x, y, x % 6 === 0 ? '#6b2f0b' : wood[Math.floor(rand() * wood.length)]);
-        }
+        const outer = x < 5 || x >= TILE_SIZE - 5 || y >= TILE_SIZE - 5;
+        const panel = x >= 11 && x <= TILE_SIZE - 12 && y >= 10 && y <= TILE_SIZE - 11;
+        const panelEdge = panel && (x <= 12 || x >= TILE_SIZE - 13 || y <= 11 || y >= TILE_SIZE - 12);
+        const handle = x >= TILE_SIZE - 15 && x <= TILE_SIZE - 9 && y >= 4 && y <= 24;
+        const g = 0.92 + hashTile(x >> 1, y >> 2, seed) * 0.16;
+        if (handle) px(x, y, x <= TILE_SIZE - 14 ? doorHandleHi : doorHandle);
+        else if (outer) px(x, y, shadeRgba(doorFrame, g));
+        else if (panelEdge) px(x, y, shadeRgba(doorFrame, 1.1));
+        else if (panel) px(x, y, shadeRgba(doorWoodB, g * 0.92));
+        else px(x, y, shadeRgba(x % 10 < 2 ? doorWoodB : doorWoodA, g));
       }
     }
   });
 
-  // 2-BLOCK-TALL DOOR — TOP HALF (brown wood + 4 square light-blue windows in 2x2 grid with dark frame)
-  drawTile(ctx, TileIndex.DoorClosedTop, (px, rand) => {
-    const wood = ['#92400e', '#78350f', '#a14d12', '#85400e'];
+  atlas.drawTile(TileIndex.DoorClosedTop, (px, seed) => {
+    const pane = hexToRgba('#7dd3fc');
+    const paneHi = hexToRgba('#e0f2fe');
     for (let y = 0; y < TILE_SIZE; y++) {
       for (let x = 0; x < TILE_SIZE; x++) {
-        const outerFrame = x < 3 || x >= TILE_SIZE - 3 || y < 3;
-        // 2x2 grid of 4 square light-blue windows with dark frame
-        const inWindowBox = x >= 6 && x <= 27 && y >= 6 && y <= 27;
-        const inDarkWindowFrame =
-          inWindowBox &&
-          (x <= 7 || x >= 26 || y <= 7 || y >= 26 || (x >= 16 && x <= 17) || (y >= 16 && y <= 17));
-        const inGlassPane = inWindowBox && !inDarkWindowFrame;
+        const outer = x < 5 || x >= TILE_SIZE - 5 || y < 5;
+        const winBox = x >= 11 && x <= 52 && y >= 11 && y <= 52;
+        const winMullion =
+          winBox && (x <= 13 || x >= 50 || y <= 13 || y >= 50 || (x >= 30 && x <= 33) || (y >= 30 && y <= 33));
+        const g = 0.92 + hashTile(x >> 1, y >> 2, seed) * 0.16;
+        if (outer) px(x, y, shadeRgba(doorFrame, g));
+        else if (winMullion) px(x, y, hexToRgba('#271206'));
+        else if (winBox) px(x, y, (x + y) % 14 < 3 ? paneHi : pane);
+        else px(x, y, shadeRgba(x % 10 < 2 ? doorWoodB : doorWoodA, g));
+      }
+    }
+  });
 
-        if (outerFrame) {
-          px(x, y, '#3f1d0b');
-        } else if (inDarkWindowFrame) {
-          px(x, y, '#271206');
-        } else if (inGlassPane) {
-          const glint = (x + y) % 9 === 0 || (x === 9 && y === 9) || (x === 19 && y === 9);
-          px(x, y, glint ? '#e0f2fe' : (x + y) % 4 === 0 ? '#bae6fd' : '#7dd3fc');
+  atlas.drawTile(TileIndex.DoorOpen, (px) => {
+    for (let y = 0; y < TILE_SIZE; y++)
+      for (let x = 0; x < TILE_SIZE; x++)
+        if (x < 8 || y >= TILE_SIZE - 4) px(x, y, x >= 6 ? doorFrame : doorWoodB);
+  });
+  atlas.drawTile(TileIndex.DoorOpenTop, (px) => {
+    for (let y = 0; y < TILE_SIZE; y++)
+      for (let x = 0; x < TILE_SIZE; x++)
+        if (x < 8 || y < 4) px(x, y, x >= 6 ? doorFrame : doorWoodB);
+  });
+
+  // Fence, Stairs, TorchBlock, Asphalt
+  atlas.drawTile(TileIndex.Fence, (px) => {
+    for (let y = 0; y < TILE_SIZE; y++)
+      for (let x = 0; x < TILE_SIZE; x++)
+        if ((x >= 25 && x <= 38) || (y >= 13 && y <= 21) || (y >= 41 && y <= 49))
+          px(x, y, x === 25 || y === 13 || y === 41 ? hexToRgba('#b45309') : doorWoodB);
+  });
+
+  atlas.drawTile(TileIndex.Stairs, (px, seed) => {
+    const stepA = hexToRgba('#94a3b8');
+    const stepB = hexToRgba('#cbd5e1');
+    const seam = hexToRgba('#1e293b');
+    for (let y = 0; y < TILE_SIZE; y++) {
+      const m = y % 16;
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const g = 0.94 + hashTile(x, y, seed) * 0.12;
+        if (m === 0) px(x, y, seam);
+        else if (m <= 2) px(x, y, hexToRgba('#f1f5f9'));
+        else px(x, y, shadeRgba(Math.floor(y / 16) % 2 === 0 ? stepA : stepB, g));
+      }
+    }
+  });
+
+  atlas.drawTile(TileIndex.TorchBlock, (px) => {
+    const border = hexToRgba('#451a03');
+    const glow = hexToRgba('#fef08a');
+    const core = hexToRgba('#ffffff');
+    for (let y = 0; y < TILE_SIZE; y++)
+      for (let x = 0; x < TILE_SIZE; x++) {
+        if (x < 5 || y < 5 || x >= TILE_SIZE - 5 || y >= TILE_SIZE - 5) px(x, y, border);
+        else if (x >= 18 && x <= 45 && y >= 18 && y <= 45) px(x, y, core);
+        else px(x, y, glow);
+      }
+  });
+
+  atlas.drawTile(TileIndex.Asphalt, (px, seed) => {
+    const aDark = hexToRgba('#0f172a');
+    const aMid = hexToRgba('#1e293b');
+    const aSpeck = hexToRgba('#334155');
+    const stripe = hexToRgba('#facc15');
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        if (y >= 29 && y <= 34 && x >= 12 && x <= 51) {
+          px(x, y, shadeRgba(stripe, 0.95 + hashTile(x, y, seed) * 0.1));
         } else {
-          px(x, y, x % 6 === 0 ? '#6b2f0b' : wood[Math.floor(rand() * wood.length)]);
+          const r = hashTile(x, y, seed);
+          px(x, y, r > 0.85 ? aSpeck : r < 0.2 ? aDark : aMid);
         }
       }
     }
   });
 
-  // Open Door Bottom & Top (thin open wood jamb so doorway is clearly open!)
-  drawTile(ctx, TileIndex.DoorOpen, (px) => {
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++)
-        if (x < 4 || y >= TILE_SIZE - 2) px(x, y, x === 3 ? '#3f1d0b' : '#78350f');
-  });
-  drawTile(ctx, TileIndex.DoorOpenTop, (px) => {
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++)
-        if (x < 4 || y < 2) px(x, y, x === 3 ? '#3f1d0b' : '#78350f');
-  });
-
-  drawTile(ctx, TileIndex.Fence, (px) => {
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++)
-        if ((x >= 13 && x <= 20) || (y >= 7 && y <= 11) || (y >= 21 && y <= 25))
-          px(x, y, x === 13 || y === 7 || y === 21 ? '#b45309' : '#78350f');
-  });
-
-  drawTile(ctx, TileIndex.Stairs, (px) => {
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++)
-        px(x, y, y % 8 === 0 ? '#1e293b' : y % 8 === 1 ? '#e2e8f0' : Math.floor(y / 8) % 2 === 0 ? '#94a3b8' : '#cbd5e1');
-  });
-
-  drawTile(ctx, TileIndex.TorchBlock, (px) => {
-    for (let y = 0; y < TILE_SIZE; y++)
+  // City Concrete Road (2.3.0): porous dark-gray concrete highway with crisp white center marking & curb grain
+  atlas.drawTile(TileIndex.RoadConcrete, (px, seed) => {
+    const base = hexToRgba('#334155');
+    const dark = hexToRgba('#1e293b');
+    const light = hexToRgba('#475569');
+    const lineWhite = hexToRgba('#e2e8f0');
+    for (let y = 0; y < TILE_SIZE; y++) {
       for (let x = 0; x < TILE_SIZE; x++) {
-        if (x < 3 || y < 3 || x >= TILE_SIZE - 3 || y >= TILE_SIZE - 3) px(x, y, '#451a03');
-        else if (x >= 10 && x <= 23 && y >= 10 && y <= 23) px(x, y, '#ffffff');
-        else px(x, y, '#fef08a');
+        if (y >= 30 && y <= 33 && x >= 10 && x <= 53) {
+          px(x, y, shadeRgba(lineWhite, 0.94 + hashTile(x, y, seed) * 0.08));
+        } else {
+          const n = fbmTile(x, y, seed);
+          const g = hashTile(x, y, seed + 23);
+          let col = n < 0.5 ? mixRgba(dark, base, n * 2) : mixRgba(base, light, (n - 0.5) * 2);
+          col = shadeRgba(col, 0.92 + g * 0.16);
+          if (y < 2 || y >= TILE_SIZE - 2) col = shadeRgba(col, 1.18); // subtle concrete road edge
+          px(x, y, col);
+        }
+      }
+    }
+  });
+
+  // City Concrete Legacy Blocks
+  drawConcrete64(atlas, TileIndex.CityCyan, '#0284c7', '#38bdf8', '#075985');
+  drawConcrete64(atlas, TileIndex.CityTerracotta, '#ea580c', '#fb923c', '#9a3412');
+  drawConcrete64(atlas, TileIndex.CityWhite, '#f1f5f9', '#ffffff', '#cbd5e1');
+
+  // FlowerRed
+  atlas.drawTile(TileIndex.FlowerRed, (px) => {
+    const stem = hexToRgba('#16a34a');
+    const petal = hexToRgba('#f43f5e');
+    const center = hexToRgba('#facc15');
+    for (let y = 28; y < TILE_SIZE; y++) {
+      px(31, y, stem); px(32, y, stem); px(33, y, hexToRgba('#15803d'));
+    }
+    for (let y = 10; y <= 32; y++)
+      for (let x = 20; x <= 44; x++) {
+        const d = Math.hypot(x - 32, y - 21);
+        if (d <= 9.5) px(x, y, d < 3.6 ? center : petal);
       }
   });
 
-  drawTile(ctx, TileIndex.Asphalt, (px, rand) => {
-    const tones = ['#1e293b', '#0f172a', '#334155', '#172033'];
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++)
-        px(x, y, (y >= 15 && y <= 18 && x >= 7 && x <= 26) ? '#facc15' : tones[Math.floor(rand() * tones.length)]);
+  // Vault Iron/Lead Brushed Metal Panels with Rivets & Hazard Trim
+  atlas.drawTile(TileIndex.VaultWall, (px, seed) => {
+    const frame = hexToRgba('#1e293b');
+    const steel = hexToRgba('#475569');
+    const hi = hexToRgba('#64748b');
+    const rivet = hexToRgba('#e2e8f0');
+    const yellow = hexToRgba('#eab308');
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        if (x < 3 || y < 3 || x >= TILE_SIZE - 3 || y >= TILE_SIZE - 3) {
+          px(x, y, frame);
+        } else if (y >= 49 && y <= 54) {
+          px(x, y, (x + y) % 14 < 7 ? yellow : frame);
+        } else if ((Math.abs(x - 10) <= 1 || Math.abs(x - 53) <= 1) && (Math.abs(y - 10) <= 1 || Math.abs(y - 42) <= 1)) {
+          px(x, y, rivet);
+        } else {
+          // Brushed horizontal metal grain
+          const brush = fbmTile(x * 0.2, y * 1.4, seed);
+          px(x, y, mixRgba(steel, hi, brush));
+        }
+      }
+    }
   });
 
-  drawModernBlock(ctx, TileIndex.CityCyan, ['#0284c7', '#0369a1', '#0ea5e9'], '#38bdf8', '#075985');
-  drawModernBlock(ctx, TileIndex.CityTerracotta, ['#ea580c', '#c2410c', '#f97316'], '#fb923c', '#9a3412');
-  drawModernBlock(ctx, TileIndex.CityWhite, ['#f8fafc', '#f1f5f9', '#e2e8f0'], '#ffffff', '#94a3b8');
-
-  drawTile(ctx, TileIndex.FlowerRed, (px) => {
-    for (let y = 15; y < TILE_SIZE; y++) { px(16, y, '#16a34a'); px(17, y, '#15803d'); }
-    for (let y = 6; y <= 16; y++)
-      for (let x = 11; x <= 22; x++)
-        if (Math.hypot(x - 16.5, y - 11) <= 4.8)
-          px(x, y, Math.hypot(x - 16.5, y - 11) < 1.9 ? '#facc15' : '#f43f5e');
-  });
-
-  // Fallout Vault Iron & Lead Panels + Silo Hatch
-  drawTile(ctx, TileIndex.VaultWall, (px, rand) => {
-    const tones = ['#475569', '#64748b', '#334155', '#55657d'];
+  atlas.drawTile(TileIndex.VaultFloor, (px, seed) => {
+    const border = hexToRgba('#0f172a');
+    const plate = hexToRgba('#334155');
+    const tread = hexToRgba('#475569');
     for (let y = 0; y < TILE_SIZE; y++)
       for (let x = 0; x < TILE_SIZE; x++) {
-        if (x < 2 || y < 2 || x >= TILE_SIZE - 2 || y >= TILE_SIZE - 2) px(x, y, '#1e293b');
-        else if (y >= 26 && y <= 28) px(x, y, (x + y) % 8 < 4 ? '#eab308' : '#0f172a');
-        else if ((x === 5 || x === 28) && (y === 5 || y === 22)) px(x, y, '#e2e8f0'); // rivets
-        else px(x, y, tones[Math.floor(rand() * tones.length)]);
+        if (x < 2 || y < 2 || x >= TILE_SIZE - 2 || y >= TILE_SIZE - 2) px(x, y, border);
+        else px(x, y, shadeRgba((x + y) % 10 < 2 ? tread : plate, 0.94 + hashTile(x, y, seed) * 0.12));
       }
   });
 
-  drawTile(ctx, TileIndex.VaultFloor, (px) => {
-    for (let y = 0; y < TILE_SIZE; y++)
-      for (let x = 0; x < TILE_SIZE; x++)
-        px(x, y, x === 0 || y === 0 || x === TILE_SIZE - 1 || y === TILE_SIZE - 1 ? '#0f172a' : (x + y) % 6 === 0 ? '#475569' : '#334155');
-  });
+  drawMicroReliefBlock(atlas, TileIndex.VaultRusted, '#57534e', '#7c2d12', '#78716c', 0.28);
 
-  drawModernBlock(ctx, TileIndex.VaultRusted, ['#57534e', '#7c2d12', '#44403c', '#9a3412'], '#78716c', '#292524');
-
-  drawTile(ctx, TileIndex.SiloHatch, (px) => {
+  atlas.drawTile(TileIndex.SiloHatch, (px) => {
+    const yellow = hexToRgba('#eab308');
+    const black = hexToRgba('#0f172a');
+    const steel = hexToRgba('#475569');
     for (let y = 0; y < TILE_SIZE; y++)
       for (let x = 0; x < TILE_SIZE; x++) {
-        const border = x < 4 || y < 4 || x >= TILE_SIZE - 4 || y >= TILE_SIZE - 4;
-        if (border) px(x, y, (x + y) % 6 < 3 ? '#eab308' : '#0f172a');
-        else px(x, y, x === 16 || x === 17 ? '#0f172a' : '#475569');
+        if (x < 7 || y < 7 || x >= TILE_SIZE - 7 || y >= TILE_SIZE - 7) {
+          px(x, y, (x + y) % 12 < 6 ? yellow : black);
+        } else {
+          px(x, y, x === 31 || x === 32 ? black : steel);
+        }
       }
   });
 
-  // 7 Minerals (Ores & Blocks)
-  drawOre34(ctx, TileIndex.UraniumOre, ['#84cc16', '#a3e635', '#bef264']);
-  drawOre34(ctx, TileIndex.SaltpeterOre, ['#fef9c3', '#fde68a', '#ffffff']);
-  drawOre34(ctx, TileIndex.IronOre, ['#e2e8f0', '#cbd5e1', '#f8fafc']);
-  drawOre34(ctx, TileIndex.CoalOre, ['#0f172a', '#1e293b', '#020617']);
-  drawOre34(ctx, TileIndex.GoldOre, ['#facc15', '#eab308', '#fef08a']);
-  drawOre34(ctx, TileIndex.DiamondOre, ['#22d3ee', '#06b6d4', '#67e8f9']);
-  drawOre34(ctx, TileIndex.LeadOre, ['#334155', '#1e293b', '#475569']);
+  // 7 Minerals (Ores & Brushed Refined Blocks)
+  drawOre64(atlas, TileIndex.UraniumOre, '#84cc16', '#d9f99d', '#4d7c0f');
+  drawOre64(atlas, TileIndex.SaltpeterOre, '#fef08a', '#ffffff', '#ca8a04');
+  drawOre64(atlas, TileIndex.IronOre, '#cbd5e1', '#ffffff', '#64748b');
+  drawOre64(atlas, TileIndex.CoalOre, '#1e293b', '#475569', '#020617');
+  drawOre64(atlas, TileIndex.GoldOre, '#facc15', '#fef9c3', '#a16207');
+  drawOre64(atlas, TileIndex.DiamondOre, '#22d3ee', '#cffafe', '#0e7490');
+  drawOre64(atlas, TileIndex.LeadOre, '#334155', '#64748b', '#0f172a');
 
-  drawModernBlock(ctx, TileIndex.UraniumBlock, ['#84cc16', '#a3e635', '#bef264'], '#d9f99d', '#4d7c0f');
-  drawModernBlock(ctx, TileIndex.SaltpeterBlock, ['#fef9c3', '#fef08a', '#ffffff'], '#ffffff', '#ca8a04');
-  drawModernBlock(ctx, TileIndex.IronBlock, ['#e2e8f0', '#cbd5e1', '#f8fafc'], '#ffffff', '#64748b');
-  drawModernBlock(ctx, TileIndex.CoalBlock, ['#0f172a', '#1e293b', '#334155'], '#475569', '#020617');
-  drawModernBlock(ctx, TileIndex.GoldBlock, ['#facc15', '#eab308', '#fde047'], '#fef9c3', '#a16207');
-  drawModernBlock(ctx, TileIndex.DiamondBlock, ['#22d3ee', '#06b6d4', '#67e8f9'], '#cffafe', '#0e7490');
-  drawModernBlock(ctx, TileIndex.LeadBlock, ['#334155', '#475569', '#1e293b'], '#64748b', '#0f172a');
+  drawMicroReliefBlock(atlas, TileIndex.UraniumBlock, '#a3e635', '#4d7c0f', '#ecfccb', 0.18);
+  drawMicroReliefBlock(atlas, TileIndex.SaltpeterBlock, '#fef08a', '#ca8a04', '#ffffff', 0.18);
+  drawMicroReliefBlock(atlas, TileIndex.IronBlock, '#cbd5e1', '#64748b', '#ffffff', 0.16);
+  drawMicroReliefBlock(atlas, TileIndex.CoalBlock, '#1e293b', '#020617', '#475569', 0.22);
+  drawMicroReliefBlock(atlas, TileIndex.GoldBlock, '#facc15', '#a16207', '#fef9c3', 0.16);
+  drawMicroReliefBlock(atlas, TileIndex.DiamondBlock, '#22d3ee', '#0e7490', '#cffafe', 0.16);
+  drawMicroReliefBlock(atlas, TileIndex.LeadBlock, '#334155', '#0f172a', '#64748b', 0.18);
 
   // 8 Liquids
-  drawLiquid34(ctx, TileIndex.Water, ['rgba(14,165,233,0.74)', 'rgba(56,189,248,0.74)'], 'rgba(224,242,254,0.92)');
-  drawLiquid34(ctx, TileIndex.PoisonLiquid, ['rgba(22,163,74,0.82)', 'rgba(21,128,61,0.82)'], 'rgba(134,239,172,0.92)');
-  drawLiquid34(ctx, TileIndex.RadioactiveLiquid, ['#84cc16', '#a3e635'], '#ecfccb');
-  drawLiquid34(ctx, TileIndex.Lava, ['#f97316', '#ea580c', '#dc2626'], '#fef08a');
-  drawLiquid34(ctx, TileIndex.MilkLiquid, ['rgba(248,250,252,0.94)', 'rgba(241,245,249,0.94)'], '#ffffff');
-  drawLiquid34(ctx, TileIndex.Oil, ['rgba(15,23,42,0.94)', 'rgba(2,6,23,0.96)'], 'rgba(71,85,105,0.75)');
-  drawLiquid34(ctx, TileIndex.Gasoline, ['rgba(251,191,36,0.78)', 'rgba(245,158,11,0.78)'], 'rgba(254,243,199,0.92)');
-  drawLiquid34(ctx, TileIndex.AppleJuice, ['rgba(245,158,11,0.74)', 'rgba(217,119,6,0.74)'], 'rgba(254,240,138,0.92)');
+  drawLiquid64(atlas, TileIndex.Water, '#38bdf8', '#0284c7', '#e0f2fe', 192);
+  drawLiquid64(atlas, TileIndex.PoisonLiquid, '#22c55e', '#15803d', '#bbf7d0', 210);
+  drawLiquid64(atlas, TileIndex.RadioactiveLiquid, '#a3e635', '#65a30d', '#f7fee7', 255);
+  drawLiquid64(atlas, TileIndex.Lava, '#f97316', '#dc2626', '#fef08a', 255);
+  drawLiquid64(atlas, TileIndex.MilkLiquid, '#f8fafc', '#e2e8f0', '#ffffff', 240);
+  drawLiquid64(atlas, TileIndex.Oil, '#0f172a', '#020617', '#475569', 242);
+  drawLiquid64(atlas, TileIndex.Gasoline, '#fbbf24', '#d97706', '#fef3c7', 202);
+  drawLiquid64(atlas, TileIndex.AppleJuice, '#f59e0b', '#b45309', '#fef08a', 195);
 
-  // 5 Crops (Sprout, Mid, and Ripe Wheat / Beet / Carrot / Melon / Pumpkin)
-  drawTile(ctx, TileIndex.CropSprout, (px) => {
-    for (let y = 21; y < TILE_SIZE; y++) {
-      px(8, y, '#4ade80'); px(17, y, '#22c55e'); px(26, y, '#4ade80');
-    }
-  });
-  drawTile(ctx, TileIndex.CropMid, (px) => {
-    for (let y = 11; y < TILE_SIZE; y++) {
-      px(7, y, '#22c55e'); px(8, y, '#16a34a');
-      px(16, y, '#4ade80'); px(17, y, '#22c55e');
-      px(25, y, '#22c55e'); px(26, y, '#16a34a');
-    }
-  });
-  drawTile(ctx, TileIndex.CropWheatRipe, (px) => {
-    for (let y = 4; y < TILE_SIZE; y++) {
-      for (const sx of [6, 13, 20, 27]) {
-        px(sx, y, y < 13 ? '#facc15' : '#eab308');
-        px(sx + 1, y, '#ca8a04');
+  // 5 Crops
+  atlas.drawTile(TileIndex.CropSprout, (px) => {
+    const g1 = hexToRgba('#4ade80');
+    const g2 = hexToRgba('#22c55e');
+    for (let y = 40; y < TILE_SIZE; y++) {
+      for (const sx of [15, 32, 49]) {
+        px(sx, y, g1); px(sx + 1, y, g2);
       }
     }
   });
-  drawTile(ctx, TileIndex.CropBeetRipe, (px) => {
-    for (let y = 8; y < 25; y++) { px(11, y, '#16a34a'); px(22, y, '#16a34a'); }
-    for (let y = 23; y < TILE_SIZE; y++)
-      for (let x = 8; x <= 25; x++)
-        if (Math.abs(x - 11) < 3 || Math.abs(x - 22) < 3) px(x, y, '#be123c');
-  });
-  drawTile(ctx, TileIndex.CropCarrotRipe, (px) => {
-    for (let y = 8; y < 23; y++) { px(11, y, '#22c55e'); px(22, y, '#22c55e'); }
-    for (let y = 22; y < TILE_SIZE; y++) {
-      px(10, y, '#f97316'); px(11, y, '#ea580c'); px(12, y, '#fb923c');
-      px(21, y, '#f97316'); px(22, y, '#ea580c'); px(23, y, '#fb923c');
+  atlas.drawTile(TileIndex.CropMid, (px) => {
+    const g1 = hexToRgba('#4ade80');
+    const g2 = hexToRgba('#16a34a');
+    for (let y = 20; y < TILE_SIZE; y++) {
+      for (const sx of [13, 31, 49]) {
+        px(sx, y, g1); px(sx + 1, y, g2); px(sx + 2, y, g2);
+      }
     }
   });
-  drawTile(ctx, TileIndex.CropMelonSide, (px) => {
+  atlas.drawTile(TileIndex.CropWheatRipe, (px) => {
+    const w1 = hexToRgba('#facc15');
+    const w2 = hexToRgba('#ca8a04');
+    for (let y = 8; y < TILE_SIZE; y++) {
+      for (const sx of [10, 24, 38, 52]) {
+        px(sx, y, y < 24 ? w1 : hexToRgba('#eab308'));
+        px(sx + 1, y, w2);
+        px(sx + 2, y, w2);
+      }
+    }
+  });
+  atlas.drawTile(TileIndex.CropBeetRipe, (px) => {
+    const g = hexToRgba('#16a34a');
+    const b = hexToRgba('#be123c');
+    for (let y = 14; y < 46; y++) {
+      px(20, y, g); px(21, y, g); px(42, y, g); px(43, y, g);
+    }
+    for (let y = 42; y < TILE_SIZE; y++)
+      for (let x = 14; x <= 50; x++)
+        if (Math.abs(x - 21) < 6 || Math.abs(x - 42) < 6) px(x, y, b);
+  });
+  atlas.drawTile(TileIndex.CropCarrotRipe, (px) => {
+    const g = hexToRgba('#22c55e');
+    const o = hexToRgba('#f97316');
+    for (let y = 14; y < 42; y++) {
+      px(20, y, g); px(21, y, g); px(42, y, g); px(43, y, g);
+    }
+    for (let y = 40; y < TILE_SIZE; y++)
+      for (let x = 18; x <= 46; x++)
+        if (Math.abs(x - 21) < 4 || Math.abs(x - 42) < 4) px(x, y, o);
+  });
+  atlas.drawTile(TileIndex.CropMelonSide, (px, seed) => {
+    const mA = hexToRgba('#15803d');
+    const mB = hexToRgba('#4ade80');
     for (let y = 0; y < TILE_SIZE; y++)
       for (let x = 0; x < TILE_SIZE; x++)
-        px(x, y, x % 6 < 3 ? '#15803d' : '#4ade80');
+        px(x, y, shadeRgba(x % 12 < 6 ? mA : mB, 0.92 + hashTile(x, y, seed) * 0.16));
   });
-  drawModernBlock(ctx, TileIndex.CropMelonTop, ['#16a34a', '#15803d', '#22c55e'], '#4ade80', '#14532d');
-  drawTile(ctx, TileIndex.CropPumpkinSide, (px) => {
+  drawMicroReliefBlock(atlas, TileIndex.CropMelonTop, '#16a34a', '#14532d', '#4ade80', 0.18);
+  atlas.drawTile(TileIndex.CropPumpkinSide, (px, seed) => {
+    const pA = hexToRgba('#c2410c');
+    const pB = hexToRgba('#f97316');
     for (let y = 0; y < TILE_SIZE; y++)
       for (let x = 0; x < TILE_SIZE; x++)
-        px(x, y, x % 8 === 0 ? '#c2410c' : '#f97316');
+        px(x, y, shadeRgba(x % 16 < 2 ? pA : pB, 0.92 + hashTile(x, y, seed) * 0.16));
   });
-  drawModernBlock(ctx, TileIndex.CropPumpkinTop, ['#ea580c', '#f97316'], '#fb923c', '#9a3412');
+  drawMicroReliefBlock(atlas, TileIndex.CropPumpkinTop, '#f97316', '#9a3412', '#fb923c', 0.18);
 
   // Explosives
-  drawTile(ctx, TileIndex.TNTSide, (px) => {
+  atlas.drawTile(TileIndex.TNTSide, (px) => {
+    const white = hexToRgba('#f8fafc');
+    const rA = hexToRgba('#b91c1c');
+    const rB = hexToRgba('#ef4444');
     for (let y = 0; y < TILE_SIZE; y++)
       for (let x = 0; x < TILE_SIZE; x++)
-        px(x, y, y >= 11 && y <= 22 ? '#f8fafc' : x % 6 < 3 ? '#b91c1c' : '#ef4444');
+        px(x, y, y >= 21 && y <= 42 ? white : x % 12 < 6 ? rA : rB);
   });
-  drawModernBlock(ctx, TileIndex.TNTTop, ['#ef4444', '#dc2626'], '#fca5a5', '#991b1b');
-
-  drawTile(ctx, TileIndex.NukeBomb, (px) => {
+  drawMicroReliefBlock(atlas, TileIndex.TNTTop, '#dc2626', '#991b1b', '#fca5a5', 0.18);
+  atlas.drawTile(TileIndex.NukeBomb, (px) => {
     const c = (TILE_SIZE - 1) / 2;
+    const yellow = hexToRgba('#facc15');
+    const black = hexToRgba('#0f172a');
+    const red = hexToRgba('#ef4444');
+    const steel = hexToRgba('#334155');
     for (let y = 0; y < TILE_SIZE; y++)
       for (let x = 0; x < TILE_SIZE; x++) {
-        const b = x < 3 || y < 3 || x >= TILE_SIZE - 3 || y >= TILE_SIZE - 3;
-        if (b) px(x, y, (x + y) % 8 < 4 ? '#facc15' : '#0f172a');
-        else px(x, y, Math.hypot(x - c, y - c) < 7.5 ? '#ef4444' : '#334155');
+        if (x < 6 || y < 6 || x >= TILE_SIZE - 6 || y >= TILE_SIZE - 6) {
+          px(x, y, (x + y) % 14 < 7 ? yellow : black);
+        } else {
+          px(x, y, Math.hypot(x - c, y - c) < 14 ? red : steel);
+        }
       }
   });
 
   // 20 Custom Block Slots (80..99)
   for (let i = 0; i < 20; i++) {
-    drawModernBlock(ctx, TileIndex.Custom1 + i, ['#38bdf8', '#ffffff'], '#bae6fd', '#0284c7');
+    drawMicroReliefBlock(atlas, TileIndex.Custom1 + i, '#38bdf8', '#0284c7', '#bae6fd', 0.14);
   }
 
-  // 16 Realistic Minecraft-Style Colored Concrete Blocks (100..115)
-  drawConcrete34(ctx, TileIndex.ConcreteYellow, '#eab308', '#fde047', '#facc15', '#ca8a04', '#fef9c3');
-  drawConcrete34(ctx, TileIndex.ConcretePurple, '#7e22ce', '#a855f7', '#9333ea', '#581c87', '#d8b4fe');
-  drawConcrete34(ctx, TileIndex.ConcreteRed, '#dc2626', '#f87171', '#ef4444', '#991b1b', '#fecaca');
-  drawConcrete34(ctx, TileIndex.ConcreteOrange, '#ea580c', '#fb923c', '#f97316', '#9a3412', '#fed7aa');
-  drawConcrete34(ctx, TileIndex.ConcreteWhite, '#f1f5f9', '#ffffff', '#e2e8f0', '#cbd5e1', '#ffffff');
-  drawConcrete34(ctx, TileIndex.ConcreteBlack, '#18181b', '#3f3f46', '#27272a', '#09090b', '#52525b');
-  drawConcrete34(ctx, TileIndex.ConcreteGray, '#52525b', '#71717a', '#63636e', '#3f3f46', '#a1a1aa');
-  drawConcrete34(ctx, TileIndex.ConcreteLightGray, '#a1a1aa', '#d4d4d8', '#b8b8c0', '#71717a', '#f4f4f5');
-  drawConcrete34(ctx, TileIndex.ConcreteBlue, '#2563eb', '#60a5fa', '#3b82f6', '#1e40af', '#bfdbfe');
-  drawConcrete34(ctx, TileIndex.ConcreteLightBlue, '#38bdf8', '#7dd3fc', '#0ea5e9', '#0284c7', '#e0f2fe');
-  drawConcrete34(ctx, TileIndex.ConcreteCyan, '#0891b2', '#22d3ee', '#06b6d4', '#155e75', '#a5f3fc');
-  drawConcrete34(ctx, TileIndex.ConcreteGreen, '#15803d', '#22c55e', '#16a34a', '#14532d', '#86efac');
-  drawConcrete34(ctx, TileIndex.ConcreteLime, '#65a30d', '#a3e635', '#84cc16', '#3f6212', '#d9f99d');
-  drawConcrete34(ctx, TileIndex.ConcretePink, '#ec4899', '#f9a8d4', '#f472b6', '#be185d', '#fce7f3');
-  drawConcrete34(ctx, TileIndex.ConcreteMagenta, '#c026d3', '#e879f9', '#d946ef', '#86198f', '#f5d0fe');
-  drawConcrete34(ctx, TileIndex.ConcreteBrown, '#78350f', '#b45309', '#92400e', '#451a03', '#d97706');
+  // 16 Realistic Porous Colored Concretes (100..115)
+  drawConcrete64(atlas, TileIndex.ConcreteYellow, '#eab308', '#fde047', '#ca8a04');
+  drawConcrete64(atlas, TileIndex.ConcretePurple, '#7e22ce', '#a855f7', '#581c87');
+  drawConcrete64(atlas, TileIndex.ConcreteRed, '#dc2626', '#f87171', '#991b1b');
+  drawConcrete64(atlas, TileIndex.ConcreteOrange, '#ea580c', '#fb923c', '#9a3412');
+  drawConcrete64(atlas, TileIndex.ConcreteWhite, '#f1f5f9', '#ffffff', '#cbd5e1');
+  drawConcrete64(atlas, TileIndex.ConcreteBlack, '#18181b', '#3f3f46', '#09090b');
+  drawConcrete64(atlas, TileIndex.ConcreteGray, '#52525b', '#71717a', '#3f3f46');
+  drawConcrete64(atlas, TileIndex.ConcreteLightGray, '#a1a1aa', '#d4d4d8', '#71717a');
+  drawConcrete64(atlas, TileIndex.ConcreteBlue, '#2563eb', '#60a5fa', '#1e40af');
+  drawConcrete64(atlas, TileIndex.ConcreteLightBlue, '#38bdf8', '#7dd3fc', '#0284c7');
+  drawConcrete64(atlas, TileIndex.ConcreteCyan, '#0891b2', '#22d3ee', '#155e75');
+  drawConcrete64(atlas, TileIndex.ConcreteGreen, '#15803d', '#22c55e', '#14532d');
+  drawConcrete64(atlas, TileIndex.ConcreteLime, '#65a30d', '#a3e635', '#3f6212');
+  drawConcrete64(atlas, TileIndex.ConcretePink, '#ec4899', '#f9a8d4', '#be185d');
+  drawConcrete64(atlas, TileIndex.ConcreteMagenta, '#c026d3', '#e879f9', '#86198f');
+  drawConcrete64(atlas, TileIndex.ConcreteBrown, '#78350f', '#b45309', '#451a03');
+
+  // 2.3.0 DEDICATED CRAFTING TABLE:
+  // Side: Brown oak wood with dark gray hammer/tool on LEFT & yellow ruler/tool with dark handle on RIGHT!
+  atlas.drawTile(TileIndex.CraftingTableSide, (px, seed) => {
+    const woodDark = hexToRgba('#5c2e0e');
+    const woodMid = hexToRgba('#8c4a1c');
+    const woodLight = hexToRgba('#a85d24');
+    const ironDark = hexToRgba('#334155');
+    const ironHi = hexToRgba('#64748b');
+    const handleDark = hexToRgba('#1e293b');
+    const yellowTool = hexToRgba('#facc15');
+    const yellowEdge = hexToRgba('#ca8a04');
+
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        // Base brown wood planks + frame
+        const border = x < 4 || x >= TILE_SIZE - 4 || y < 5 || y >= TILE_SIZE - 4;
+        const seam = x === 31 || y === 12;
+        const g = 0.92 + fbmTile(x * 0.25, y * 1.1, seed) * 0.16;
+        let col = border || seam ? woodDark : y < 12 ? woodLight : woodMid;
+        col = shadeRgba(col, g);
+
+        // LEFT TOOL: Dark gray hammer hanging vertically (head at top x=10..24, y=18..25; handle x=15..19, y=25..50)
+        const hammerHead = x >= 10 && x <= 25 && y >= 17 && y <= 25;
+        const hammerShaft = x >= 16 && x <= 19 && y >= 25 && y <= 50;
+        if (hammerHead) {
+          col = y <= 19 ? ironHi : ironDark;
+        } else if (hammerShaft) {
+          col = x === 16 ? hexToRgba('#475569') : handleDark;
+        }
+
+        // RIGHT TOOL: Yellow saw/ruler blade (x=39..48, y=26..51) with dark handle at top (x=38..50, y=17..25)
+        const yellowHandle = x >= 38 && x <= 50 && y >= 17 && y <= 25;
+        const yellowBlade = x >= 40 && x <= 48 && y >= 26 && y <= 51;
+        if (yellowHandle) {
+          const hole = x >= 41 && x <= 47 && y >= 20 && y <= 22;
+          if (!hole) col = y <= 19 ? ironHi : handleDark;
+        } else if (yellowBlade) {
+          const tick = y % 5 === 0 && x >= 45;
+          col = tick ? handleDark : x === 40 || x === 48 ? yellowEdge : yellowTool;
+        }
+
+        px(x, y, col);
+      }
+    }
+  });
+
+  // Top: 3x3 inlaid brown crafting grid
+  atlas.drawTile(TileIndex.CraftingTableTop, (px, seed) => {
+    const frame = hexToRgba('#4a2007');
+    const wood = hexToRgba('#a85d24');
+    const slot = hexToRgba('#c47435');
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const border = x < 5 || y < 5 || x >= TILE_SIZE - 5 || y >= TILE_SIZE - 5;
+        const gridLine =
+          !border &&
+          (Math.abs(x - 22) <= 1 || Math.abs(x - 41) <= 1 || Math.abs(y - 22) <= 1 || Math.abs(y - 41) <= 1);
+        const g = 0.92 + hashTile(x >> 1, y >> 1, seed) * 0.16;
+        if (border) px(x, y, shadeRgba(frame, g));
+        else if (gridLine) px(x, y, frame);
+        else px(x, y, shadeRgba((x + y) % 3 === 0 ? wood : slot, g));
+      }
+    }
+  });
+
+  // Commit entire 640x768 ImageData to canvas in one single blit!
+  ctx.putImageData(atlas.imageData, 0, 0);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.magFilter = THREE.NearestFilter;
-  texture.minFilter = THREE.NearestFilter;
+  texture.minFilter = THREE.NearestMipmapLinearFilter;
+  texture.generateMipmaps = true;
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.needsUpdate = true;
 
@@ -779,46 +1103,39 @@ export function createVoxelAtlas(): VoxelAtlasBundle {
 
   const tilePreviews = new Map<BlockId, string>();
   const pCanvas = document.createElement('canvas');
-  pCanvas.width = TILE_SIZE;
-  pCanvas.height = TILE_SIZE;
+  pCanvas.width = 32;
+  pCanvas.height = 32;
   const pCtx = pCanvas.getContext('2d')!;
+  pCtx.imageSmoothingEnabled = false;
 
   const refreshPreview = (bId: BlockId, tIdx: number) => {
     const col = tIdx % ATLAS_COLS;
     const row = Math.floor(tIdx / ATLAS_COLS);
-    pCtx.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
-    pCtx.drawImage(canvas, col * TILE_SIZE, row * TILE_SIZE, TILE_SIZE, TILE_SIZE, 0, 0, TILE_SIZE, TILE_SIZE);
+    pCtx.clearRect(0, 0, 32, 32);
+    pCtx.drawImage(canvas, col * TILE_SIZE, row * TILE_SIZE, TILE_SIZE, TILE_SIZE, 0, 0, 32, 32);
     tilePreviews.set(bId, pCanvas.toDataURL());
   };
 
-  for (let b = 1; b <= BlockId.ConcreteBrown; b++) {
+  for (let b = 1; b <= BlockId.RoadConcrete; b++) {
     refreshPreview(b as BlockId, getTileForFace(b as BlockId, 'side'));
   }
 
-  // Native 34x34 Block Creator rendering with full backward compatibility for legacy 16x16 saved blocks!
+  // Native 34x34 Block Creator rendering onto 64x64 atlas tile (with legacy 16x16 support!)
   const updateCustomBlockTile = (def: CustomBlockDef) => {
     if (!def || !Array.isArray(def.pixels) || def.pixels.length === 0) return;
     const tIdx = TileIndex.Custom1 + def.slot;
     const ox = (tIdx % ATLAS_COLS) * TILE_SIZE;
     const oy = Math.floor(tIdx / ATLAS_COLS) * TILE_SIZE;
-    const srcGrid = def.gridSize || (def.pixels.length >= TILE_SIZE * TILE_SIZE ? TILE_SIZE : Math.max(1, Math.round(Math.sqrt(def.pixels.length))));
+    const srcGrid =
+      def.gridSize ||
+      (def.pixels.length >= 34 * 34 ? 34 : Math.max(1, Math.round(Math.sqrt(def.pixels.length))));
 
-    if (srcGrid === TILE_SIZE) {
-      for (let y = 0; y < TILE_SIZE; y++) {
-        for (let x = 0; x < TILE_SIZE; x++) {
-          ctx.fillStyle = def.pixels[y * TILE_SIZE + x] || '#ffffff';
-          ctx.fillRect(ox + x, oy + y, 1, 1);
-        }
-      }
-    } else {
-      // Nearest-neighbor upscale for legacy 16x16 blocks so they load cleanly without errors
-      for (let y = 0; y < TILE_SIZE; y++) {
-        const sy = Math.min(srcGrid - 1, Math.floor((y * srcGrid) / TILE_SIZE));
-        for (let x = 0; x < TILE_SIZE; x++) {
-          const sx = Math.min(srcGrid - 1, Math.floor((x * srcGrid) / TILE_SIZE));
-          ctx.fillStyle = def.pixels[sy * srcGrid + sx] || '#ffffff';
-          ctx.fillRect(ox + x, oy + y, 1, 1);
-        }
+    for (let y = 0; y < TILE_SIZE; y++) {
+      const sy = Math.min(srcGrid - 1, Math.floor((y * srcGrid) / TILE_SIZE));
+      for (let x = 0; x < TILE_SIZE; x++) {
+        const sx = Math.min(srcGrid - 1, Math.floor((x * srcGrid) / TILE_SIZE));
+        ctx.fillStyle = def.pixels[sy * srcGrid + sx] || '#ffffff';
+        ctx.fillRect(ox + x, oy + y, 1, 1);
       }
     }
     texture.needsUpdate = true;
@@ -859,6 +1176,9 @@ export function getTileForFace(block: BlockId, faceDir: 'top' | 'bottom' | 'side
     case BlockId.Stairs: return TileIndex.Stairs;
     case BlockId.TorchBlock: return TileIndex.TorchBlock;
     case BlockId.Asphalt: return TileIndex.Asphalt;
+    case BlockId.RoadConcrete: return TileIndex.RoadConcrete;
+    case BlockId.CraftingTable:
+      return faceDir === 'top' ? TileIndex.CraftingTableTop : faceDir === 'bottom' ? TileIndex.Planks : TileIndex.CraftingTableSide;
     case BlockId.CityCyan: return TileIndex.CityCyan;
     case BlockId.CityTerracotta: return TileIndex.CityTerracotta;
     case BlockId.CityWhite: return TileIndex.CityWhite;

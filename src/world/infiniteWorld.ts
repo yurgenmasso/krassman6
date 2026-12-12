@@ -1,21 +1,25 @@
 import * as THREE from 'three';
-import { AnimalId, BlockId, FurnitureId, NpcId } from '../types';
+import { MAX_BUILD_Y } from '../config/version';
+import { AnimalId, BlockId, ChestSlotEntry, FurnitureId, NpcId, VaultProtectedBox } from '../types';
 import { BLOCK_CATALOG } from '../data/catalog';
 import { ATLAS_COLS, ATLAS_ROWS, getTileForFace } from '../engine/textures';
-import { fbm2D, hash2D, hash3D } from './noise';
-import { stampStructure } from './structures';
+import { fbm2D, hash2D, hash3D, ridgedNoise2D } from './noise';
+import { stampCityBlock, stampStructure } from './structures';
 
 export const CHUNK_SIZE = 16;
-export const WORLD_Y = 40;
+export const SECTION_SIZE = 16;
+export const WORLD_Y = MAX_BUILD_Y; // 300 blocks max build height!
+export const NUM_SECTIONS = Math.ceil(WORLD_Y / SECTION_SIZE); // 19 sparse vertical 16x16x16 sub-chunks
 export const WATER_LEVEL = 12;
 
-export type BiomeType = 'pradera' | 'bosque' | 'desierto' | 'tundra' | 'oceano' | 'isla';
+export type BiomeType = 'pradera' | 'bosque' | 'desierto' | 'tundra' | 'oceano' | 'isla' | 'montana';
 
 interface ChunkData {
   cx: number;
   cz: number;
-  blocks: Uint8Array;
-  highestSolidY: Uint8Array; // 16x16 cached top Y (by + 1) of highest solid/roof block for 60 FPS rain occlusion
+  /** Sparse vertical 16x16x16 sub-chunks: null = all Air (0 bytes allocated for high empty air!) */
+  sections: Array<Uint8Array | null>;
+  highestSolidY: Uint16Array; // 16x16 cached top Y (by + 1) up to 300 for 60 FPS rain occlusion
   opaque: THREE.Mesh | null;
   transparent: THREE.Mesh | null;
   emissive: THREE.Mesh | null;
@@ -27,6 +31,9 @@ export interface WorldSpawnHook {
   onNaturalVaultDoor: (vaultNumber: number, x: number, y: number, z: number, rotY: number) => void;
   onNaturalNpc: (type: NpcId, x: number, y: number, z: number) => void;
   onNaturalAnimal: (type: AnimalId, x: number, y: number, z: number) => void;
+  onNaturalChestLoot?: (x: number, y: number, z: number, entries: ChestSlotEntry[]) => void;
+  onNaturalVaultBox?: (box: VaultProtectedBox) => void;
+  isBlockProtected?: (x: number, y: number, z: number) => boolean;
 }
 
 const FACES: Array<{
@@ -152,6 +159,7 @@ export class InfiniteVoxelWorld {
   private chunks = new Map<string, ChunkData>();
   private spawnedStructureChunks = new Set<string>();
   public readonly modifiedBlocks = new Map<string, BlockId>();
+  private chunkModifiedMap = new Map<string, Map<string, BlockId>>();
   public readonly plantedCrops = new Map<string, { x: number; y: number; z: number; timer: number }>();
 
   // Natural liquid flow simulation (tick queue + per-cell height level)
@@ -174,8 +182,42 @@ export class InfiniteVoxelWorld {
     return `${cx},${cz}`;
   }
 
-  private localIdx(lx: number, y: number, lz: number): number {
-    return (y * CHUNK_SIZE + lz) * CHUNK_SIZE + lx;
+  private sectionIdx(lx: number, ly: number, lz: number): number {
+    return (ly * CHUNK_SIZE + lz) * CHUNK_SIZE + lx;
+  }
+
+  private getChunkBlock(ch: ChunkData, lx: number, y: number, lz: number): BlockId {
+    if (y < 0 || y >= WORLD_Y) return BlockId.Air;
+    const sec = ch.sections[y >> 4];
+    if (!sec) return BlockId.Air;
+    return sec[this.sectionIdx(lx, y & 15, lz)] as BlockId;
+  }
+
+  private setChunkBlock(ch: ChunkData, lx: number, y: number, lz: number, id: BlockId): boolean {
+    if (y < 0 || y >= WORLD_Y) return false;
+    const sIdx = y >> 4;
+    let sec = ch.sections[sIdx];
+    if (!sec) {
+      if (id === BlockId.Air) return false;
+      sec = new Uint8Array(CHUNK_SIZE * SECTION_SIZE * CHUNK_SIZE);
+      ch.sections[sIdx] = sec;
+    }
+    const idx = this.sectionIdx(lx, y & 15, lz);
+    if (sec[idx] === id) return false;
+    sec[idx] = id;
+    return true;
+  }
+
+  private recordModification(x: number, y: number, z: number, id: BlockId) {
+    const key = `${x},${y},${z}`;
+    this.modifiedBlocks.set(key, id);
+    const ck = this.chunkKey(Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE));
+    let bucket = this.chunkModifiedMap.get(ck);
+    if (!bucket) {
+      bucket = new Map();
+      this.chunkModifiedMap.set(ck, bucket);
+    }
+    bucket.set(key, id);
   }
 
   public getLoadedChunkCount(): number {
@@ -187,6 +229,7 @@ export class InfiniteVoxelWorld {
     this.chunks.clear();
     this.spawnedStructureChunks.clear();
     this.modifiedBlocks.clear();
+    this.chunkModifiedMap.clear();
     this.plantedCrops.clear();
     this.liquidLevels.clear();
     this.liquidQueue = [];
@@ -198,14 +241,14 @@ export class InfiniteVoxelWorld {
 
   public applySavedModifications(mods: Array<[number, number, number, BlockId]>) {
     for (const [x, y, z, b] of mods) {
-      this.modifiedBlocks.set(`${x},${y},${z}`, b);
+      this.recordModification(x, y, z, b);
       const cx = Math.floor(x / CHUNK_SIZE);
       const cz = Math.floor(z / CHUNK_SIZE);
       const ch = this.chunks.get(this.chunkKey(cx, cz));
       if (ch && y >= 0 && y < WORLD_Y) {
         const lx = ((x % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
         const lz = ((z % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-        ch.blocks[this.localIdx(lx, y, lz)] = b;
+        this.setChunkBlock(ch, lx, y, lz, b);
         this.updateColumnHeight(ch, lx, lz);
         ch.dirty = true;
       }
@@ -227,7 +270,7 @@ export class InfiniteVoxelWorld {
 
   public sampleColumn(wx: number, wz: number): { biome: BiomeType; height: number } {
     const distOrigin = Math.hypot(wx, wz);
-    const continent = fbm2D(wx * 0.013, wz * 0.013, this.seed, 3);
+    const continent = fbm2D(wx * 0.011, wz * 0.011, this.seed, 3);
     const temp = fbm2D(wx * 0.0085 + 110, wz * 0.0085 - 60, this.seed + 31, 2);
     const moisture = fbm2D(wx * 0.011 - 80, wz * 0.011 + 120, this.seed + 73, 2);
     const detail = fbm2D(wx * 0.052, wz * 0.052, this.seed + 19, 2);
@@ -236,7 +279,7 @@ export class InfiniteVoxelWorld {
       const t = Math.min(1, (wx - 30) / 8);
       return { biome: 'oceano', height: Math.round(14 - t * 6) };
     }
-    if (distOrigin < 24) {
+    if (distOrigin < 26) {
       return { biome: 'pradera', height: 14 };
     }
 
@@ -247,13 +290,25 @@ export class InfiniteVoxelWorld {
       return { biome: 'oceano', height: Math.round(6 + continent * 10) };
     }
 
+    // Multi-scale Mountains (small hills, medium mountains & large alpine snowy peaks)
+    // Smoothly fade mountains in inland (continent > 0.44) so beaches & oceans stay untouched!
+    const inlandFactor = Math.max(0, Math.min(1, (continent - 0.42) / 0.16));
+    const spawnFade = Math.max(0, Math.min(1, (distOrigin - 26) / 28));
+    const mRegion = fbm2D(wx * 0.0065 + 240, wz * 0.0065 - 190, this.seed + 149, 2);
+    const ridge = ridgedNoise2D(wx * 0.018, wz * 0.018, this.seed + 263, 3);
+    const smallHill = Math.max(0, ridge - 0.35) * 14;
+    const medMountain = mRegion > 0.48 ? Math.pow((mRegion - 0.48) / 0.52, 1.3) * ridge * 40 : 0;
+    const largePeak = mRegion > 0.64 ? Math.pow((mRegion - 0.64) / 0.36, 1.6) * ridge * 78 : 0;
+    const mountainLift = (smallHill + medMountain + largePeak) * inlandFactor * spawnFade;
+
     let biome: BiomeType = 'pradera';
-    if (temp < 0.34) biome = 'tundra';
+    if (mountainLift > 22) biome = 'montana';
+    else if (temp < 0.34) biome = 'tundra';
     else if (temp > 0.66 && moisture < 0.5) biome = 'desierto';
     else if (moisture > 0.56) biome = 'bosque';
 
-    const baseH = 13 + (continent - 0.38) * 14 + (detail - 0.5) * 4;
-    return { biome, height: Math.max(WATER_LEVEL + 1, Math.min(WORLD_Y - 12, Math.round(baseH))) };
+    const baseH = 13 + (continent - 0.38) * 12 + (detail - 0.5) * 3.5 + mountainLift;
+    return { biome, height: Math.max(WATER_LEVEL + 1, Math.min(WORLD_Y - 24, Math.round(baseH))) };
   }
 
   public getBiomeAt(wx: number, wz: number): BiomeType {
@@ -274,7 +329,7 @@ export class InfiniteVoxelWorld {
     if (!ch) return BlockId.Air;
     const lx = ((ix % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
     const lz = ((iz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    return ch.blocks[this.localIdx(lx, iy, lz)] as BlockId;
+    return this.getChunkBlock(ch, lx, iy, lz);
   }
 
   public isSolid(x: number, y: number, z: number): boolean {
@@ -304,11 +359,17 @@ export class InfiniteVoxelWorld {
 
   private updateColumnHeight(ch: ChunkData, lx: number, lz: number) {
     let top = 0;
-    for (let y = WORLD_Y - 1; y >= 0; y--) {
-      const b = ch.blocks[this.localIdx(lx, y, lz)] as BlockId;
-      if (this.isRainBlockingBlock(b)) {
-        top = y + 1;
-        break;
+    for (let s = NUM_SECTIONS - 1; s >= 0 && top === 0; s--) {
+      const sec = ch.sections[s];
+      if (!sec) continue;
+      const baseY = s << 4;
+      const maxLy = Math.min(SECTION_SIZE - 1, WORLD_Y - 1 - baseY);
+      for (let ly = maxLy; ly >= 0; ly--) {
+        const b = sec[this.sectionIdx(lx, ly, lz)] as BlockId;
+        if (this.isRainBlockingBlock(b)) {
+          top = baseY + ly + 1;
+          break;
+        }
       }
     }
     ch.highestSolidY[lz * CHUNK_SIZE + lx] = top;
@@ -343,7 +404,14 @@ export class InfiniteVoxelWorld {
   public getSurfaceY(x: number, z: number): number {
     const ix = Math.floor(x);
     const iz = Math.floor(z);
-    for (let y = WORLD_Y - 1; y >= 1; y--) {
+    const cx = Math.floor(ix / CHUNK_SIZE);
+    const cz = Math.floor(iz / CHUNK_SIZE);
+    const ch = this.chunks.get(this.chunkKey(cx, cz));
+    if (!ch) return this.sampleColumn(ix, iz).height + 1;
+    const lx = ((ix % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const lz = ((iz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const startY = Math.min(WORLD_Y - 1, Math.max(1, ch.highestSolidY[lz * CHUNK_SIZE + lx]));
+    for (let y = startY; y >= 1; y--) {
       const b = this.getBlock(ix, y, iz);
       if (b !== BlockId.Air && !BLOCK_CATALOG[b]?.isLeaf && b !== BlockId.FlowerRed && !BLOCK_CATALOG[b]?.isCrop) {
         return y + 1;
@@ -359,7 +427,7 @@ export class InfiniteVoxelWorld {
     if (iy <= 0 || iy >= WORLD_Y) return;
 
     const key = `${ix},${iy},${iz}`;
-    if (record) this.modifiedBlocks.set(key, id);
+    if (record) this.recordModification(ix, iy, iz, id);
 
     if (BLOCK_CATALOG[id]?.isCrop) {
       this.plantedCrops.set(key, { x: ix, y: iy, z: iz, timer: 14 });
@@ -387,9 +455,7 @@ export class InfiniteVoxelWorld {
 
     const lx = ((ix % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
     const lz = ((iz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    const idx = this.localIdx(lx, iy, lz);
-    if (ch.blocks[idx] === id) return;
-    ch.blocks[idx] = id;
+    if (!this.setChunkBlock(ch, lx, iy, lz, id)) return;
     this.updateColumnHeight(ch, lx, lz);
     ch.dirty = true;
 
@@ -483,7 +549,16 @@ export class InfiniteVoxelWorld {
   }
 
   private generateChunk(cx: number, cz: number) {
-    const blocks = new Uint8Array(CHUNK_SIZE * WORLD_Y * CHUNK_SIZE);
+    const ch: ChunkData = {
+      cx,
+      cz,
+      sections: new Array<Uint8Array | null>(NUM_SECTIONS).fill(null),
+      highestSolidY: new Uint16Array(CHUNK_SIZE * CHUNK_SIZE),
+      opaque: null,
+      transparent: null,
+      emissive: null,
+      dirty: true,
+    };
     const wx0 = cx * CHUNK_SIZE;
     const wz0 = cz * CHUNK_SIZE;
 
@@ -497,73 +572,68 @@ export class InfiniteVoxelWorld {
           let b = BlockId.Stone;
           if (y === 0) b = BlockId.Stone;
           else if (y < height - 2) b = this.pickUndergroundBlock(wx, y, wz);
-          else if (y < height)
-            b = biome === 'desierto' || biome === 'oceano' || biome === 'isla' ? BlockId.Sand : BlockId.Dirt;
-          else {
-            if (biome === 'desierto' || biome === 'isla') b = BlockId.Sand;
+          else if (y < height) {
+            if (height >= 36) b = BlockId.Stone;
+            else b = biome === 'desierto' || biome === 'oceano' || biome === 'isla' ? BlockId.Sand : BlockId.Dirt;
+          } else {
+            if (height >= 48) b = BlockId.Snow; // High alpine mountain snowy peaks!
+            else if (height >= 36) b = BlockId.Stone; // Rocky mountain cliffs
+            else if (biome === 'desierto' || biome === 'isla') b = BlockId.Sand;
             else if (biome === 'tundra') b = hash2D(wx, wz, this.seed + 55) > 0.75 ? BlockId.Ice : BlockId.Snow;
             else if (biome === 'oceano') b = BlockId.Sand;
             else b = BlockId.Grass;
           }
-          blocks[this.localIdx(lx, y, lz)] = b;
+          this.setChunkBlock(ch, lx, y, lz, b);
         }
 
         if (height < WATER_LEVEL) {
           for (let y = height + 1; y <= WATER_LEVEL; y++) {
-            blocks[this.localIdx(lx, y, lz)] = BlockId.Water;
+            this.setChunkBlock(ch, lx, y, lz, BlockId.Water);
           }
         }
 
         // Biome-Adaptive Trees (Oak, Apple Tree, Pine/Spruce, Palm/Acacia!)
-        if (height > WATER_LEVEL && lx >= 2 && lx <= 13 && lz >= 2 && lz <= 13 && Math.hypot(wx, wz) > 8) {
+        if (height > WATER_LEVEL && height < 44 && lx >= 2 && lx <= 13 && lz >= 2 && lz <= 13 && Math.hypot(wx, wz) > 8) {
           const r = hash2D(wx, wz, this.seed + 911);
           if (biome === 'pradera') {
-            if (r > 0.991) this.stampBiomeTree(blocks, lx, height + 1, lz, 'apple');
-            else if (r > 0.985) this.stampBiomeTree(blocks, lx, height + 1, lz, 'oak');
-            else if (r < 0.04) blocks[this.localIdx(lx, height + 1, lz)] = BlockId.FlowerRed;
+            if (r > 0.991) this.stampBiomeTree(ch, lx, height + 1, lz, 'apple');
+            else if (r > 0.985) this.stampBiomeTree(ch, lx, height + 1, lz, 'oak');
+            else if (r < 0.04) this.setChunkBlock(ch, lx, height + 1, lz, BlockId.FlowerRed);
           } else if (biome === 'bosque') {
-            if (r > 0.988) this.stampBiomeTree(blocks, lx, height + 1, lz, 'apple');
-            else if (r > 0.958) this.stampBiomeTree(blocks, lx, height + 1, lz, 'oak');
-          } else if (biome === 'tundra') {
-            if (r > 0.978 && blocks[this.localIdx(lx, height, lz)] === BlockId.Snow) {
-              this.stampBiomeTree(blocks, lx, height + 1, lz, 'pine');
+            if (r > 0.988) this.stampBiomeTree(ch, lx, height + 1, lz, 'apple');
+            else if (r > 0.958) this.stampBiomeTree(ch, lx, height + 1, lz, 'oak');
+          } else if (biome === 'tundra' || (biome === 'montana' && height < 36)) {
+            if (r > 0.978) {
+              this.stampBiomeTree(ch, lx, height + 1, lz, 'pine');
             }
           } else if (biome === 'isla' || biome === 'desierto') {
-            if (r > 0.989) this.stampBiomeTree(blocks, lx, height + 1, lz, 'palm');
+            if (r > 0.989) this.stampBiomeTree(ch, lx, height + 1, lz, 'palm');
           }
         }
       }
     }
 
-    const ch: ChunkData = {
-      cx,
-      cz,
-      blocks,
-      highestSolidY: new Uint8Array(CHUNK_SIZE * CHUNK_SIZE),
-      opaque: null,
-      transparent: null,
-      emissive: null,
-      dirty: true,
-    };
     this.chunks.set(this.chunkKey(cx, cz), ch);
 
     // Guarantee 1 accessible Apple Tree near spawn (10, -4) so Survival players can harvest apples immediately!
     if (cx === 0 && cz === -1) {
       const sy = this.sampleColumn(10, -4).height + 1;
-      this.stampBiomeTree(blocks, 10, sy, 12, 'apple');
+      this.stampBiomeTree(ch, 10, sy, 12, 'apple');
     }
 
     this.maybeGenerateSpacedStructures(cx, cz);
 
-    // Re-apply saved/modified blocks
-    for (let lx = 0; lx < CHUNK_SIZE; lx++) {
-      for (let lz = 0; lz < CHUNK_SIZE; lz++) {
-        const wx = wx0 + lx;
-        const wz = wz0 + lz;
-        for (let y = 1; y < WORLD_Y; y++) {
-          const mod = this.modifiedBlocks.get(`${wx},${y},${wz}`);
-          if (mod !== undefined) ch.blocks[this.localIdx(lx, y, lz)] = mod;
-        }
+    // Fast O(modsInChunk) re-apply of saved/modified blocks (never iterates 300 empty air layers!)
+    const modBucket = this.chunkModifiedMap.get(this.chunkKey(cx, cz));
+    if (modBucket) {
+      for (const [key, mod] of modBucket.entries()) {
+        const parts = key.split(',');
+        const wx = Number(parts[0]);
+        const y = Number(parts[1]);
+        const wz = Number(parts[2]);
+        const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+        const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+        this.setChunkBlock(ch, lx, y, lz, mod);
       }
     }
 
@@ -596,7 +666,7 @@ export class InfiniteVoxelWorld {
   }
 
   private stampBiomeTree(
-    blocks: Uint8Array,
+    ch: ChunkData,
     lx: number,
     y0: number,
     lz: number,
@@ -614,11 +684,10 @@ export class InfiniteVoxelWorld {
 
     const h = kind === 'pine' ? 6 : kind === 'palm' ? 5 : 4;
     for (let i = 0; i < h; i++) {
-      if (y0 + i < WORLD_Y) blocks[this.localIdx(lx, y0 + i, lz)] = trunkBlock;
+      if (y0 + i < WORLD_Y) this.setChunkBlock(ch, lx, y0 + i, lz, trunkBlock);
     }
 
     if (kind === 'pine') {
-      // Conical spruce shape
       for (let dy = 2; dy <= h + 1; dy++) {
         const rad = dy >= h ? 1 : 2;
         for (let dx = -rad; dx <= rad; dx++) {
@@ -626,8 +695,8 @@ export class InfiniteVoxelWorld {
             if (Math.abs(dx) === rad && Math.abs(dz) === rad) continue;
             const nx = lx + dx; const ny = y0 + dy; const nz = lz + dz;
             if (nx >= 0 && nx < CHUNK_SIZE && nz >= 0 && nz < CHUNK_SIZE && ny < WORLD_Y) {
-              if (blocks[this.localIdx(nx, ny, nz)] === BlockId.Air)
-                blocks[this.localIdx(nx, ny, nz)] = leafBlock;
+              if (this.getChunkBlock(ch, nx, ny, nz) === BlockId.Air)
+                this.setChunkBlock(ch, nx, ny, nz, leafBlock);
             }
           }
         }
@@ -636,16 +705,14 @@ export class InfiniteVoxelWorld {
     }
 
     if (kind === 'palm') {
-      // Tropical palm crown fronds
       const topY = y0 + h;
       for (let d = -2; d <= 2; d++) {
-        if (lx + d >= 0 && lx + d < CHUNK_SIZE) blocks[this.localIdx(lx + d, topY, lz)] = leafBlock;
-        if (lz + d >= 0 && lz + d < CHUNK_SIZE) blocks[this.localIdx(lx, topY, lz + d)] = leafBlock;
+        if (lx + d >= 0 && lx + d < CHUNK_SIZE) this.setChunkBlock(ch, lx + d, topY, lz, leafBlock);
+        if (lz + d >= 0 && lz + d < CHUNK_SIZE) this.setChunkBlock(ch, lx, topY, lz + d, leafBlock);
       }
       return;
     }
 
-    // Oak & Apple tree lush canopy
     for (let dx = -2; dx <= 2; dx++) {
       for (let dz = -2; dz <= 2; dz++) {
         for (let dy = h - 1; dy <= h + 1; dy++) {
@@ -653,8 +720,8 @@ export class InfiniteVoxelWorld {
           if (dy === h + 1 && (Math.abs(dx) > 1 || Math.abs(dz) > 1)) continue;
           const nx = lx + dx; const ny = y0 + dy; const nz = lz + dz;
           if (nx >= 0 && nx < CHUNK_SIZE && nz >= 0 && nz < CHUNK_SIZE && ny < WORLD_Y) {
-            if (blocks[this.localIdx(nx, ny, nz)] === BlockId.Air)
-              blocks[this.localIdx(nx, ny, nz)] = leafBlock;
+            if (this.getChunkBlock(ch, nx, ny, nz) === BlockId.Air)
+              this.setChunkBlock(ch, nx, ny, nz, leafBlock);
           }
         }
       }
@@ -676,6 +743,22 @@ export class InfiniteVoxelWorld {
     const wz = cz * CHUNK_SIZE + 8;
     const { biome, height } = this.sampleColumn(wx, wz);
     if (biome === 'oceano' || height <= WATER_LEVEL + 1) return;
+
+    // 0. Large Completed Cities with Concrete Roads: exact 12-chunk grid -> guaranteed >= 12 chunks spacing!
+    const cityModX = ((cx % 12) + 12) % 12;
+    const cityModZ = ((cz % 12) + 12) % 12;
+    if (cityModX === 5 && cityModZ === 5 && biome !== 'montana' && height < 28) {
+      this.spawnedStructureChunks.add(key);
+      const cityRes = stampCityBlock(
+        wx,
+        height + 1,
+        wz,
+        (x, y, z, b) => this.setBlock(x, y, z, b, true, false),
+        this.seed + cx * 31 + cz * 17
+      );
+      this.dispatchSpawnResult(cityRes);
+      return;
+    }
 
     // 1. Underground Fallout Shelters: exact 8-chunk grid -> guaranteed >= 7 chunks spacing!
     const vaultModX = ((cx % 8) + 8) % 8;
@@ -757,6 +840,14 @@ export class InfiniteVoxelWorld {
     for (const vd of res.vaultDoorsToAdd) this.spawnHook.onNaturalVaultDoor(vd.vaultNumber, vd.x, vd.y, vd.z, vd.rotY);
     for (const a of res.animalsToAdd) this.spawnHook.onNaturalAnimal(a.type, a.x, a.y, a.z);
     for (const n of res.npcsToAdd) this.spawnHook.onNaturalNpc(n.type, n.x, n.y, n.z);
+    if (res.chestsLoot && this.spawnHook.onNaturalChestLoot) {
+      for (const cl of res.chestsLoot) {
+        this.spawnHook.onNaturalChestLoot(cl.x, cl.y, cl.z, cl.entries);
+      }
+    }
+    if (res.vaultBox && this.spawnHook.onNaturalVaultBox) {
+      this.spawnHook.onNaturalVaultBox(res.vaultBox);
+    }
   }
 
   /**
@@ -909,6 +1000,7 @@ export class InfiniteVoxelWorld {
     for (let x = cMinX; x <= cMaxX; x++) {
       for (let z = cMinZ; z <= cMaxZ; z++) {
         for (let y = cMinY; y <= cMaxY; y++) {
+          if (this.spawnHook?.isBlockProtected?.(x, y, z)) continue;
           const b = this.getBlock(x, y, z);
           if (b === BlockId.Air || b === BlockId.Water || BLOCK_CATALOG[b]?.blocksShockwave) continue;
           const dist3D = Math.hypot(x - cx, (y - cy) * 1.15, z - cz);
@@ -1010,55 +1102,61 @@ export class InfiniteVoxelWorld {
 
         const proximity = Math.max(0, 1 - horizDist / r3); // 1 near blast, 0 at 100 blocks
 
-        for (let y = 1; y < WORLD_Y; y++) {
-          const idx = this.localIdx(lx, y, lz);
-          const b = ch.blocks[idx] as BlockId;
-          if (b === BlockId.Air || b === BlockId.Water) continue;
-          const meta = BLOCK_CATALOG[b];
-          if (meta?.blocksShockwave) continue; // Fallout Iron/Lead Vault blocks are 100% immune!
+        for (let s = 0; s < NUM_SECTIONS; s++) {
+          const sec = ch.sections[s];
+          if (!sec) continue;
+          const baseY = s << 4;
+          const maxLy = Math.min(SECTION_SIZE - 1, WORLD_Y - 1 - baseY);
+          for (let ly = 0; ly <= maxLy; ly++) {
+            const y = baseY + ly;
+            if (y < 1) continue;
+            const sIdx = this.sectionIdx(lx, ly, lz);
+            const b = sec[sIdx] as BlockId;
+            if (b === BlockId.Air || b === BlockId.Water) continue;
+            const meta = BLOCK_CATALOG[b];
+            if (meta?.blocksShockwave) continue; // Fallout Iron/Lead Vault blocks are 100% immune!
+            if (this.spawnHook?.isBlockProtected?.(wx, y, wz)) continue; // Inside sealed Vault: 100% IMMUNE!
 
-          const dist3D = Math.hypot(wx - cx, (y - cy) * 1.15, wz - cz);
+            const dist3D = Math.hypot(wx - cx, (y - cy) * 1.15, wz - cz);
 
-          if (dist3D <= r1) {
-            ch.blocks[idx] = BlockId.Air;
-            this.modifiedBlocks.set(`${wx},${y},${wz}`, BlockId.Air);
-            modified = true;
-            continue;
-          }
-
-          // Ring 2 (<= 80 blocks): ALL tree leaves stripped + ALL grass turns yellowish!
-          if (horizDist <= r2) {
-            if (meta?.isLeaf || meta?.isCrop || b === BlockId.FlowerRed) {
-              ch.blocks[idx] = BlockId.Air;
-              this.modifiedBlocks.set(`${wx},${y},${wz}`, BlockId.Air);
+            if (dist3D <= r1) {
+              sec[sIdx] = BlockId.Air;
+              this.recordModification(wx, y, wz, BlockId.Air);
               modified = true;
               continue;
             }
-            if (b === BlockId.Grass) {
-              ch.blocks[idx] = BlockId.IrradiatedGrass;
-              this.modifiedBlocks.set(`${wx},${y},${wz}`, BlockId.IrradiatedGrass);
-              modified = true;
-              continue;
-            }
-          }
 
-          // Ring 3 (<= 100 blocks): 3x STRONGER shockwave destruction on buildings, walls & windows!
-          if (b === BlockId.Glass) {
-            ch.blocks[idx] = BlockId.Air;
-            this.modifiedBlocks.set(`${wx},${y},${wz}`, BlockId.Air);
-            modified = true;
-          } else if (BUILDING_DESTRUCTIBLE_BLOCKS.has(b)) {
-            // 3x stronger structural damage (32%..62% depending on proximity to epicenter)
-            const destroyChance = 0.28 + proximity * 0.36;
-            if (hash3D(wx, y, wz, 41) < destroyChance) {
-              ch.blocks[idx] = BlockId.Air;
-              this.modifiedBlocks.set(`${wx},${y},${wz}`, BlockId.Air);
+            if (horizDist <= r2) {
+              if (meta?.isLeaf || meta?.isCrop || b === BlockId.FlowerRed) {
+                sec[sIdx] = BlockId.Air;
+                this.recordModification(wx, y, wz, BlockId.Air);
+                modified = true;
+                continue;
+              }
+              if (b === BlockId.Grass) {
+                sec[sIdx] = BlockId.IrradiatedGrass;
+                this.recordModification(wx, y, wz, BlockId.IrradiatedGrass);
+                modified = true;
+                continue;
+              }
+            }
+
+            if (b === BlockId.Glass) {
+              sec[sIdx] = BlockId.Air;
+              this.recordModification(wx, y, wz, BlockId.Air);
+              modified = true;
+            } else if (BUILDING_DESTRUCTIBLE_BLOCKS.has(b)) {
+              const destroyChance = 0.28 + proximity * 0.36;
+              if (hash3D(wx, y, wz, 41) < destroyChance) {
+                sec[sIdx] = BlockId.Air;
+                this.recordModification(wx, y, wz, BlockId.Air);
+                modified = true;
+              }
+            } else if (horizDist > r2 && meta?.isLeaf && hash3D(wx, y, wz, 99) > 0.45) {
+              sec[sIdx] = BlockId.Air;
+              this.recordModification(wx, y, wz, BlockId.Air);
               modified = true;
             }
-          } else if (horizDist > r2 && meta?.isLeaf && hash3D(wx, y, wz, 99) > 0.45) {
-            ch.blocks[idx] = BlockId.Air;
-            this.modifiedBlocks.set(`${wx},${y},${wz}`, BlockId.Air);
-            modified = true;
           }
         }
       }
@@ -1076,6 +1174,7 @@ export class InfiniteVoxelWorld {
       for (let y = Math.max(1, Math.floor(cy - radius)); y <= Math.min(WORLD_Y - 1, Math.ceil(cy + radius)); y++) {
         for (let z = Math.floor(cz - radius); z <= Math.ceil(cz + radius); z++) {
           if ((x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2 <= r2) {
+            if (this.spawnHook?.isBlockProtected?.(x, y, z)) continue;
             const b = this.getBlock(x, y, z);
             if (b !== BlockId.Air && b !== BlockId.Water && !BLOCK_CATALOG[b]?.blocksShockwave) {
               this.setBlock(x, y, z, BlockId.Air, true, false);
@@ -1161,11 +1260,18 @@ export class InfiniteVoxelWorld {
     const dv = 1 / ATLAS_ROWS;
     const eps = 0.0012;
 
-    for (let lx = 0; lx < CHUNK_SIZE; lx++) {
-      for (let y = 0; y < WORLD_Y; y++) {
+    // Sparse vertical sub-chunk traversal: skips empty air sections up to Y=300 for 60 FPS!
+    for (let s = 0; s < NUM_SECTIONS; s++) {
+      const sec = ch.sections[s];
+      if (!sec) continue;
+      const baseY = s << 4;
+      const maxLy = Math.min(SECTION_SIZE - 1, WORLD_Y - 1 - baseY);
+      for (let ly = 0; ly <= maxLy; ly++) {
+        const y = baseY + ly;
         for (let lz = 0; lz < CHUNK_SIZE; lz++) {
-          const block = ch.blocks[this.localIdx(lx, y, lz)] as BlockId;
-          if (block === BlockId.Air) continue;
+          for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+            const block = sec[this.sectionIdx(lx, ly, lz)] as BlockId;
+            if (block === BlockId.Air) continue;
 
           const meta = BLOCK_CATALOG[block];
           const isTrans = !!meta?.transparent;
@@ -1217,7 +1323,8 @@ export class InfiniteVoxelWorld {
               col.push(s, s, s);
             }
 
-            idx.push(baseVert, baseVert + 1, baseVert + 2, baseVert, baseVert + 2, baseVert + 3);
+              idx.push(baseVert, baseVert + 1, baseVert + 2, baseVert, baseVert + 2, baseVert + 3);
+            }
           }
         }
       }
