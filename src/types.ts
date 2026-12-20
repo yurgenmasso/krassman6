@@ -125,6 +125,21 @@ export enum BlockId {
   // 2.3.0 Dedicated Crafting Table & City Concrete Road
   CraftingTable = 111,
   RoadConcrete = 112,
+  // 3.0.0 Colored Flowers (10 total with FlowerRed=29), Wool & Custom Vehicle Parts
+  FlowerYellow = 113,
+  FlowerBlue = 114,
+  FlowerPurple = 115,
+  FlowerOrange = 116,
+  FlowerPink = 117,
+  FlowerWhite = 118,
+  FlowerCyan = 119,
+  FlowerMagenta = 120,
+  FlowerBlack = 121,
+  Wool = 122,
+  VehicleWheel = 123,
+  VehicleWheelLarge = 124,
+  VehicleSeat = 125,
+  VehicleEngine = 126,
 }
 
 export type ShotgunId =
@@ -161,6 +176,19 @@ export type FoodId =
   | 'sandia_item'
   | 'calabaza_item';
 
+export type DyeId =
+  | 'tinte_rojo'
+  | 'tinte_amarillo'
+  | 'tinte_azul'
+  | 'tinte_morado'
+  | 'tinte_naranja'
+  | 'tinte_rosa'
+  | 'tinte_blanco'
+  | 'tinte_cian'
+  | 'tinte_magenta'
+  | 'tinte_negro'
+  | 'tinte_verde';
+
 export type ToolId =
   | 'pico_hierro'
   | 'hacha_hierro'
@@ -169,10 +197,25 @@ export type ToolId =
   | ShotgunId
   | BucketId
   | CropSeedId
-  | FoodId;
+  | FoodId
+  | DyeId;
+
+export type BedFurnitureId =
+  | 'cama'
+  | 'cama_roja'
+  | 'cama_amarilla'
+  | 'cama_azul'
+  | 'cama_morada'
+  | 'cama_naranja'
+  | 'cama_rosa'
+  | 'cama_blanca'
+  | 'cama_cian'
+  | 'cama_magenta'
+  | 'cama_negra'
+  | 'cama_verde';
 
 export type FurnitureId =
-  | 'cama'
+  | BedFurnitureId
   | 'mesa'
   | 'silla'
   | 'sofa'
@@ -218,7 +261,14 @@ export type StructureId =
   | 'torre_apartamentos'
   | 'base_militar'
   | 'gasolinera'
-  | 'bodega_industrial';
+  | 'bodega_industrial'
+  | 'rascacielos_escalonado'
+  | 'torre_en_l'
+  | 'edificio_puente'
+  | 'centro_comercial'
+  | 'torre_vidrio'
+  | 'fabrica_chimeneas'
+  | 'oficinas_azotea';
 
 export type AnimalId =
   | 'vaca'
@@ -384,8 +434,27 @@ export interface WorldMeta {
   version: string;
 }
 
+export interface CustomVehicleRecord {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  blocks: Array<[number, number, number, BlockId]>;
+}
+
+export interface NuclearEpicenterRecord {
+  cx: number;
+  cy: number;
+  cz: number;
+  r1: number;
+  r2: number;
+  r3: number;
+}
+
 export interface SaveData200 {
-  version: '2.0.0' | '2.1.0' | '2.2.0' | '2.3.0';
+  version: '2.0.0' | '2.1.0' | '2.2.0' | '2.3.0' | '3.0.0';
   worldId?: string;
   worldName?: string;
   timestamp: number;
@@ -404,10 +473,13 @@ export interface SaveData200 {
   customBlocks: CustomBlockDef[];
   modifiedBlocks: Array<[number, number, number, BlockId]>;
   linkedBombs: LinkedBombRecord[];
+  nuclearHistory?: NuclearEpicenterRecord[];
+  toolDurability?: Record<string, number>;
   furniture: PlacedFurnitureRecord[];
   vaultDoors: PlacedVaultDoorRecord[];
   vaultBoxes?: VaultProtectedBox[];
   vehicles?: PlacedVehicleRecord[];
+  customVehicles?: CustomVehicleRecord[];
   chests?: Record<string, ChestSlotEntry[]>;
   npcs: PlacedNpcRecord[];
   animals: PlacedAnimalRecord[];

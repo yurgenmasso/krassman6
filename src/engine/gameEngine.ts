@@ -52,12 +52,20 @@ import { InfiniteVoxelWorld, WATER_LEVEL } from '../world/infiniteWorld';
 import { worldStorage } from '../world/worldStorage';
 import { seedFromString } from '../world/noise';
 import { getStructureFootprint, stampStructure, STRUCTURE_CATALOG } from '../world/structures';
-import { createFurnitureMesh, FURNITURE_CATALOG } from '../mods/furniture';
+import { createFurnitureMesh, FURNITURE_CATALOG, isBedFurniture } from '../mods/furniture';
 import { createVaultDoor, isBlockedByVaultDoor, LiveVaultDoor, updateVaultDoor } from '../mods/vaultDoor';
 import { createVehicleMesh, LiveVehicle, VEHICLE_CATALOG } from '../mods/vehicles';
-import { NUKE_CATALOG, NukeSystem } from '../mods/nukes';
+import { createSiloMissile3DMesh, NUKE_CATALOG, NukeSystem } from '../mods/nukes';
 import { ANIMAL_CATALOG, createAnimalMesh, LiveAnimal } from '../mods/animals';
 import { createUprightHumanNpc, LiveNpc, NPC_CATALOG } from '../mods/npcs';
+import { StructuralPhysicsSystem } from './structuralPhysics';
+import {
+  assembleCustomVehicle,
+  exportCustomVehicleRecord,
+  LiveCustomVehicle,
+  parkCustomVehicleToBlocks,
+  restoreCustomVehicle,
+} from '../mods/customVehicles';
 import { sfx } from '../audio/sfx';
 
 const CHESTS_STORAGE_KEY = 'krassman_2_2_0_chests';
@@ -94,6 +102,8 @@ export interface EngineSnapshot {
   activeSlot: number;
   activeVehicle: LiveVehicle | null;
   nearVehicle: LiveVehicle | null;
+  activeCustomVehicle: LiveCustomVehicle | null;
+  nearCustomVehicle: LiveCustomVehicle | null;
   screenFlashAlpha: number;
   armor: ArmorSet;
   placementRotationDeg: number;
@@ -110,6 +120,7 @@ export interface EngineCallbacks {
   onOpenChest: (chestKey: string, rec: PlacedFurnitureRecord) => void;
   onOpenTruckCargo: (truck: LiveVehicle) => void;
   onSelectVaultNumber: (onPicked: (num: number) => void) => void;
+  onOpenCustomVehiclePrompt: (seatPos: THREE.Vector3) => void;
 }
 
 interface BulletTracer {
@@ -183,10 +194,15 @@ export class KrassmanEngine {
   private vaultBoxes: VaultProtectedBox[] = [];
   private vehicles: LiveVehicle[] = [];
   public activeVehicle: LiveVehicle | null = null;
+  private customVehicles: LiveCustomVehicle[] = [];
+  public activeCustomVehicle: LiveCustomVehicle | null = null;
+  private siloMissiles: THREE.Group[] = [];
+  public toolDurability: Record<string, number> = {};
   private npcs: LiveNpc[] = [];
   private animals: LiveAnimal[] = [];
   private tracers: BulletTracer[] = [];
   public nukes: NukeSystem;
+  public structuralPhysics!: StructuralPhysicsSystem;
 
   // Multi-world identity
   public currentWorldId = 'world_default';
@@ -267,6 +283,12 @@ export class KrassmanEngine {
         onNaturalAnimal: (type, x, y, z) => {
           this.spawnAnimalInternal(type, new THREE.Vector3(x, y, z));
         },
+        onNaturalSiloMissile: (x, y, z) => {
+          this.spawnSiloMissileProp(x, y, z);
+        },
+        onNuclearChunkDamaged: (wx, wy, wz) => {
+          this.structuralPhysics?.checkSupportAround(wx, wy, wz, 5);
+        },
         onNaturalChestLoot: (x, y, z, entries) => {
           const key = this.getChestKey(x, y, z);
           if (!this.chestStorage.has(key)) {
@@ -316,6 +338,11 @@ export class KrassmanEngine {
       this.scene,
       this.world,
       (center, r1, r2, r3) => this.handleNuclearBlastEffects(center, r1, r2, r3),
+      (msg) => this.callbacks.onToast(msg)
+    );
+    this.structuralPhysics = new StructuralPhysicsSystem(
+      this.scene,
+      this.world,
       (msg) => this.callbacks.onToast(msg)
     );
 
@@ -595,7 +622,8 @@ export class KrassmanEngine {
         data.version !== '2.0.0' &&
         data.version !== '2.1.0' &&
         data.version !== '2.2.0' &&
-        data.version !== '2.3.0'
+        data.version !== '2.3.0' &&
+        data.version !== '3.0.0'
       ) {
         return false;
       }
@@ -641,6 +669,15 @@ export class KrassmanEngine {
       this.world.ensureSpawnChunks(this.playerPos.x, this.playerPos.z, Math.min(3, this.settings.renderDistance));
       if (Array.isArray(data.modifiedBlocks)) this.world.applySavedModifications(data.modifiedBlocks);
       if (Array.isArray(data.linkedBombs)) this.nukes.linkedBombs = data.linkedBombs;
+      if (Array.isArray(data.nuclearHistory)) this.world.importNuclearHistory(data.nuclearHistory);
+      this.toolDurability = data.toolDurability ? { ...data.toolDurability } : {};
+      if (Array.isArray(data.customVehicles)) {
+        for (const cvr of data.customVehicles) {
+          const cv = restoreCustomVehicle(cvr);
+          this.scene.add(cv.mesh);
+          this.customVehicles.push(cv);
+        }
+      }
 
       this.daysPlayed = data.daysPlayed || 1;
       this.timeOfDay = typeof data.timeOfDay === 'number' ? data.timeOfDay : 0.16;
@@ -701,7 +738,7 @@ export class KrassmanEngine {
       }
 
       const save: SaveData200 = {
-        version: '2.3.0',
+        version: '3.0.0',
         worldId: this.currentWorldId,
         worldName: this.currentWorldName,
         timestamp: Date.now(),
@@ -727,6 +764,8 @@ export class KrassmanEngine {
         customBlocks: this.customBlocks,
         modifiedBlocks: this.world.exportModifications(),
         linkedBombs: this.nukes.linkedBombs,
+        nuclearHistory: this.world.exportNuclearHistory(),
+        toolDurability: { ...this.toolDurability },
         furniture: this.furnitureRecords,
         vaultDoors: this.vaultDoors.map((d) => d.record),
         vaultBoxes: this.vaultBoxes,
@@ -742,6 +781,7 @@ export class KrassmanEngine {
           nukeAmmo: v.nukeAmmo,
           cargo: v.cargo,
         })),
+        customVehicles: this.customVehicles.map((cv) => exportCustomVehicleRecord(cv)),
         npcs: this.npcs.map((n) => ({
           id: n.id,
           type: n.type,
@@ -774,6 +814,13 @@ export class KrassmanEngine {
     for (const v of this.vehicles) { this.scene.remove(v.mesh); disposeObject3D(v.mesh); }
     this.vehicles = [];
     this.activeVehicle = null;
+    for (const cv of this.customVehicles) { this.scene.remove(cv.mesh); disposeObject3D(cv.mesh); }
+    this.customVehicles = [];
+    this.activeCustomVehicle = null;
+    for (const sm of this.siloMissiles) { this.scene.remove(sm); disposeObject3D(sm); }
+    this.siloMissiles = [];
+    this.structuralPhysics?.clearAll();
+    this.toolDurability = {};
     for (const n of this.npcs) { this.scene.remove(n.mesh); disposeObject3D(n.mesh); }
     this.npcs = [];
     for (const a of this.animals) { this.scene.remove(a.mesh); disposeObject3D(a.mesh); }
@@ -798,6 +845,96 @@ export class KrassmanEngine {
     this.emitSnapshot();
   }
 
+  public spawnSiloMissileProp(x: number, y: number, z: number) {
+    const m = createSiloMissile3DMesh(false);
+    m.position.set(x, y, z);
+    this.scene.add(m);
+    this.siloMissiles.push(m);
+  }
+
+  public activateCustomVehicleAt(seatPos: THREE.Vector3): boolean {
+    const res = assembleCustomVehicle(this.world, seatPos, this.yaw);
+    if ('error' in res) {
+      this.callbacks.onToast(res.error);
+      return false;
+    }
+    this.scene.add(res.mesh);
+    this.customVehicles.push(res);
+    this.activeCustomVehicle = res;
+    sfx.playBuild();
+    this.callbacks.onToast(`Vehículo activado (${res.blocks.length} bloques). ¡Conduce con WASD!`);
+    this.saveProgress();
+    this.emitSnapshot();
+    return true;
+  }
+
+  public parkActiveCustomVehicle() {
+    const cv = this.activeCustomVehicle || this.findNearestCustomVehicle(8);
+    if (!cv) return;
+    const count = parkCustomVehicleToBlocks(this.world, cv);
+    this.scene.remove(cv.mesh);
+    disposeObject3D(cv.mesh);
+    this.customVehicles = this.customVehicles.filter((x) => x.id !== cv.id);
+    if (this.activeCustomVehicle?.id === cv.id) {
+      this.activeCustomVehicle = null;
+      this.playerPos.set(cv.position.x + 2.5, this.world.getSurfaceY(cv.position.x + 2.5, cv.position.z) + 0.2, cv.position.z);
+    }
+    sfx.playBuild();
+    this.callbacks.onToast(`Vehículo estacionado y convertido a ${count} bloques editables.`);
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  private findNearestCustomVehicle(maxDist: number): LiveCustomVehicle | null {
+    let best: LiveCustomVehicle | null = null;
+    let bestD = maxDist;
+    for (const cv of this.customVehicles) {
+      const d = cv.position.distanceTo(this.playerPos);
+      if (d < bestD) { bestD = d; best = cv; }
+    }
+    return best;
+  }
+
+  /**
+   * Synchronizes every hotbar slot count with this.bag in Survival mode,
+   * removing any item whose bag quantity has dropped to 0!
+   */
+  public syncHotbarWithBag() {
+    if (this.settings.mode !== 'supervivencia') return;
+    for (let i = 0; i < this.hotbar.length; i++) {
+      const item = this.hotbar[i];
+      if (!item) continue;
+      const key = `${item.kind}:${item.id}`;
+      const qty = this.bag[key] || 0;
+      if (qty <= 0) {
+        delete this.bag[key];
+        this.hotbar[i] = null;
+      } else {
+        item.count = Math.min(MAX_STACK_SIZE, qty);
+      }
+    }
+  }
+
+  /**
+   * Strict Survival tool/weapon durability deduction!
+   * Pickaxe/Axe: 40 uses; Shotguns: 24 shots. Breaks/consumes the item at 0!
+   */
+  private consumeToolDurability(toolId: ToolId) {
+    if (this.settings.mode !== 'supervivencia') return;
+    const maxUses = toolId in SHOTGUN_CATALOG ? 24 : 40;
+    const key = `tool:${toolId}`;
+    const cur = this.toolDurability[key] ?? maxUses;
+    const next = cur - 1;
+    if (next <= 0) {
+      delete this.toolDurability[key];
+      this.consumeEquippedOne();
+      sfx.playBreak();
+      this.callbacks.onToast(`¡${toolId.replace(/_/g, ' ')} se agotó / rompió!`);
+    } else {
+      this.toolDurability[key] = next;
+    }
+  }
+
   public canCraft(recipe: CraftingRecipe): boolean {
     if (this.settings.mode === 'creativo') return true;
     return recipe.ingredients.every((ing) => (this.bag[ing.key] || 0) >= ing.count);
@@ -805,18 +942,26 @@ export class KrassmanEngine {
 
   public craftRecipe(recipe: CraftingRecipe): boolean {
     if (!this.canCraft(recipe)) {
-      this.callbacks.onToast('⚠️ Te faltan materiales para fabricar esto');
+      this.callbacks.onToast('Te faltan materiales para fabricar esto');
       return false;
     }
     if (this.settings.mode === 'supervivencia') {
       for (const ing of recipe.ingredients) {
-        this.bag[ing.key] = Math.max(0, (this.bag[ing.key] || 0) - ing.count);
+        const nextQty = Math.max(0, (this.bag[ing.key] || 0) - ing.count);
+        if (nextQty <= 0) delete this.bag[ing.key];
+        else this.bag[ing.key] = nextQty;
       }
+      this.syncHotbarWithBag();
     }
     this.giveItem(recipe.result, recipe.resultCount);
-    this.equipItemToActiveSlot(recipe.result);
+    const createdKey = `${recipe.result.kind}:${recipe.result.id}`;
+    const equippedItem: HotbarItem = {
+      ...recipe.result,
+      count: this.settings.mode === 'supervivencia' ? Math.min(MAX_STACK_SIZE, this.bag[createdKey] || recipe.resultCount) : undefined,
+    };
+    this.equipItemToActiveSlot(equippedItem);
     sfx.playBuild();
-    this.callbacks.onToast(`🛠️ Fabricado: ${recipe.name}`);
+    this.callbacks.onToast(`Fabricado: ${recipe.name}`);
     this.saveProgress();
     return true;
   }
@@ -1208,21 +1353,21 @@ export class KrassmanEngine {
           }
           return;
         }
-        if (rec.type === 'cama') {
+        if (isBedFurniture(rec.type)) {
           if (this.isNight()) {
             // Strict 1-to-1 bed occupancy: check if an NPC is already sleeping in this bed!
             const occupied = this.npcs.some((n) => n.bedId === rec.id && n.sleeping);
             if (occupied) {
-              this.callbacks.onToast('🛏️ Esta cama ya está ocupada por otra persona');
+              this.callbacks.onToast('Esta cama ya está ocupada por otra persona');
               return;
             }
             this.timeOfDay = 0.04; // Sunrise!
             this.daysPlayed++;
             this.health = 100;
             sfx.playDrink();
-            this.callbacks.onToast(`🛏️ ¡Dormiste hasta el amanecer! Día ${this.daysPlayed}`);
+            this.callbacks.onToast(`¡Dormiste hasta el amanecer! Día ${this.daysPlayed}`);
           } else {
-            this.callbacks.onToast('🛏️ Solo puedes dormir durante la noche');
+            this.callbacks.onToast('Solo puedes dormir durante la noche');
           }
           return;
         }
@@ -1259,6 +1404,11 @@ export class KrassmanEngine {
       this.callbacks.onOpenCraftingTab('basico');
       return;
     }
+    if (hit && hit.blockId === BlockId.VehicleSeat) {
+      sfx.playButton();
+      this.callbacks.onOpenCustomVehiclePrompt(hit.blockPos.clone());
+      return;
+    }
 
     const item = this.hotbar[this.activeSlot];
     if (!item) {
@@ -1290,12 +1440,14 @@ export class KrassmanEngine {
         const pos = hit ? hit.placePos : this.playerPos.clone().addScaledVector(dir, 4);
         this.nukes.armClassicTNT(pos);
       }
+      if (this.settings.mode === 'supervivencia') this.consumeEquippedOne();
       return;
     }
 
     // 6. Vehicles
     if (item.kind === 'vehicle') {
       this.spawnVehicle(item.id as VehicleId, hit ? hit.placePos : null);
+      if (this.settings.mode === 'supervivencia') this.consumeEquippedOne();
       return;
     }
 
@@ -1401,6 +1553,10 @@ export class KrassmanEngine {
         }
         for (const a of res.animalsToAdd) this.spawnAnimalInternal(a.type, new THREE.Vector3(a.x, a.y, a.z));
         for (const n of res.npcsToAdd) this.spawnNpcInternal(n.type, new THREE.Vector3(n.x, n.y, n.z));
+        if (res.siloMissilesToAdd) {
+          for (const sm of res.siloMissilesToAdd) this.spawnSiloMissileProp(sm.x, sm.y, sm.z);
+        }
+        if (this.settings.mode === 'supervivencia') this.consumeEquippedOne();
         sfx.playBuild();
         const vTag = chosenVaultNum !== undefined ? ` #${chosenVaultNum}` : '';
         this.callbacks.onToast(`${STRUCTURE_CATALOG[sId].icon} ${STRUCTURE_CATALOG[sId].name}${vTag} colocado (${rotSteps * 90}°)`);
@@ -1427,6 +1583,7 @@ export class KrassmanEngine {
         z: Math.floor(pos.z) + 0.5,
         rotY: this.placementRotationSteps * (Math.PI / 2),
       });
+      if (this.settings.mode === 'supervivencia') this.consumeEquippedOne();
       sfx.playBuild();
       this.saveProgress();
       return;
@@ -1512,11 +1669,12 @@ export class KrassmanEngine {
       this.health = Math.min(100, this.health + 25);
       this.activeEffects.delete('hambre');
       sfx.playDrink();
-      this.callbacks.onToast('🧃 ¡Bebiste Jugo de Manzana! (+Hambre +Vida)');
+      this.callbacks.onToast('¡Bebiste Jugo de Manzana! (+Hambre +Vida)');
       if (hit && this.input.down) {
         // Pour AppleJuice liquid if crouching!
         this.world.setBlock(hit.placePos.x, hit.placePos.y, hit.placePos.z, BlockId.AppleJuice);
       }
+      if (this.settings.mode === 'supervivencia') this.consumeEquippedOne();
       this.emitSnapshot();
       return;
     }
@@ -1571,7 +1729,10 @@ export class KrassmanEngine {
         if (nearV) {
           nearV.fuel = 100;
           sfx.playDrink();
-          this.callbacks.onToast(`⛽ ¡${nearV.meta.name} recargado al 100%!`);
+          if (this.settings.mode === 'supervivencia') {
+            this.replaceEquippedWithEmptyBucket();
+          }
+          this.callbacks.onToast(`¡${nearV.meta.name} recargado al 100%!`);
           return;
         }
       }
@@ -1583,7 +1744,7 @@ export class KrassmanEngine {
         this.world.irradiatePatch(p.x, p.y, p.z, 3);
       }
       if (this.settings.mode === 'supervivencia') {
-        this.equipItemToActiveSlot({ kind: 'tool', id: 'cubo_vacio', name: 'Cubo Vacío', icon: '🪣' });
+        this.replaceEquippedWithEmptyBucket();
       }
       return;
     }
@@ -1596,15 +1757,17 @@ export class KrassmanEngine {
           this.world.setBlock(x, y, z, b, true, false)
         );
         this.world.flushDirtyChunks();
+        if (this.settings.mode === 'supervivencia') this.consumeEquippedOne();
         sfx.playBuild();
-        this.callbacks.onToast('🌳 ¡Árbol de Manzana plantado!');
+        this.callbacks.onToast('¡Árbol de Manzana plantado!');
         return;
       }
       if (seed.stage1Block) {
         this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, BlockId.Farmland);
         this.world.setBlock(hit.blockPos.x, hit.blockPos.y + 1, hit.blockPos.z, seed.stage1Block);
+        if (this.settings.mode === 'supervivencia') this.consumeEquippedOne();
         sfx.playBuild();
-        this.callbacks.onToast(`${seed.icon} Sembraste ${seed.name}`);
+        this.callbacks.onToast(`Sembraste ${seed.name}`);
         return;
       }
     }
@@ -1633,6 +1796,7 @@ export class KrassmanEngine {
     const cfg = SHOTGUN_CATALOG[shotgunId];
     this.playerShotCooldown = cfg.cooldown;
     sfx.playShotgun(shotgunId === 'escopeta_pesada' || shotgunId === 'escopeta_doble');
+    this.consumeToolDurability(shotgunId);
 
     // Check hit against any NPC or Animal (player can attack all NPCs!)
     let hitTarget = false;
@@ -1701,16 +1865,27 @@ export class KrassmanEngine {
     this.tracers.push({ line, age: 0 });
   }
 
+  private replaceEquippedWithEmptyBucket() {
+    this.consumeEquippedOne();
+    this.giveItem({ kind: 'tool', id: 'cubo_vacio', name: 'Cubo Vacío', icon: 'cubo_vacio' }, 1);
+    if (!this.hotbar[this.activeSlot]) {
+      this.equipItemToActiveSlot({ kind: 'tool', id: 'cubo_vacio', name: 'Cubo Vacío', icon: 'cubo_vacio', count: this.bag['tool:cubo_vacio'] || 1 });
+    }
+  }
+
   private consumeEquippedOne() {
     const cur = this.hotbar[this.activeSlot];
     if (!cur) return;
     const key = `${cur.kind}:${cur.id}`;
-    this.bag[key] = Math.max(0, (this.bag[key] || 1) - 1);
-    if (this.bag[key] <= 0) {
+    const nextQty = Math.max(0, (this.bag[key] ?? cur.count ?? 1) - 1);
+    if (nextQty <= 0) {
+      delete this.bag[key];
       this.hotbar[this.activeSlot] = null;
     } else {
-      cur.count = this.bag[key];
+      this.bag[key] = nextQty;
+      cur.count = Math.min(MAX_STACK_SIZE, nextQty);
     }
+    this.emitSnapshot();
   }
 
   /**
@@ -1767,7 +1942,7 @@ export class KrassmanEngine {
     this.furnitureRecords = this.furnitureRecords.filter((f) => f.id !== rec.id);
 
     // If bed was removed, wake any NPC assigned to it
-    if (rec.type === 'cama') {
+    if (isBedFurniture(rec.type)) {
       for (const n of this.npcs) {
         if (n.bedId === rec.id) {
           n.bedId = undefined;
@@ -1859,6 +2034,15 @@ export class KrassmanEngine {
     this.world.setBlock(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, BlockId.Air);
     sfx.playBreak();
 
+    // Deduct pickaxe / axe durability in Survival
+    const held = this.hotbar[this.activeSlot];
+    if (held?.kind === 'tool' && (held.id === 'pico_hierro' || held.id === 'hacha_hierro')) {
+      this.consumeToolDurability(held.id as ToolId);
+    }
+
+    // Trigger realistic structural support check when breaking building walls/bases!
+    this.structuralPhysics.checkSupportAround(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, 3);
+
     // Grant drops! (Apple leaves drop Apples; ripe crops drop food!)
     if (b === BlockId.AppleLeaves) {
       this.giveItem({ kind: 'tool', id: 'manzana', name: 'Manzana Roja', icon: '🍎' }, 1);
@@ -1930,11 +2114,25 @@ export class KrassmanEngine {
   }
 
   public toggleVehicleMount() {
+    if (this.activeCustomVehicle) {
+      const cv = this.activeCustomVehicle;
+      this.activeCustomVehicle = null;
+      this.playerPos.set(cv.position.x + 2.5, this.world.getSurfaceY(cv.position.x + 2.5, cv.position.z) + 0.2, cv.position.z);
+      this.playerVel.set(0, 0, 0);
+      this.emitSnapshot();
+      return;
+    }
     if (this.activeVehicle) {
       const v = this.activeVehicle;
       this.activeVehicle = null;
       this.playerPos.set(v.position.x + 2.5, this.world.getSurfaceY(v.position.x + 2.5, v.position.z) + 0.2, v.position.z);
       this.playerVel.set(0, 0, 0);
+      this.emitSnapshot();
+      return;
+    }
+    const nearCustom = this.findNearestCustomVehicle(7.5);
+    if (nearCustom) {
+      this.activeCustomVehicle = nearCustom;
       this.emitSnapshot();
       return;
     }
@@ -2105,6 +2303,7 @@ export class KrassmanEngine {
         this.updateAnimals(dt);
         this.updateTracers(dt);
         this.nukes.update(dt);
+        if (this.structuralPhysics.isActive()) this.structuralPhysics.update(dt);
         for (const vd of this.vaultDoors) updateVaultDoor(vd, dt);
 
         this.saveTimer += dt;
@@ -2287,6 +2486,10 @@ export class KrassmanEngine {
    * Snappy, agile movement: instant acceleration & crisp dry braking on ground (zero slippery lag!)
    */
   private updatePlayerOrVehicle(dt: number) {
+    if (this.activeCustomVehicle) {
+      this.updateCustomVehicleControl(this.activeCustomVehicle, dt);
+      return;
+    }
     if (this.activeVehicle) {
       this.updateVehicleControl(this.activeVehicle, dt);
       return;
@@ -2457,6 +2660,49 @@ export class KrassmanEngine {
     return false;
   }
 
+  private updateCustomVehicleControl(cv: LiveCustomVehicle, dt: number) {
+    cv.yaw -= this.input.moveX * 2.2 * dt;
+    this.yaw = cv.yaw;
+
+    const throttle = -this.input.moveZ;
+    const boost = this.input.nitro || this.input.sprint ? 1.35 : 1.0;
+    const targetSpeed = throttle * cv.maxSpeed * boost;
+    cv.speed += (targetSpeed - cv.speed) * Math.min(1, dt * (Math.abs(throttle) < 0.05 ? 8 : 5.5));
+
+    const forward = new THREE.Vector3(-Math.sin(cv.yaw), 0, -Math.cos(cv.yaw));
+    const nx = cv.position.x + forward.x * cv.speed * dt;
+    const nz = cv.position.z + forward.z * cv.speed * dt;
+
+    const sy = this.world.getSurfaceY(nx, nz);
+    const liq = this.world.isLiquid(nx, sy - 1, nz);
+    const doorBlocked = this.isAnyVaultDoorBlocking(nx, cv.position.y, nz, 1.1, 1.8);
+    if (!liq && !doorBlocked && Math.abs(sy - cv.position.y) <= 2.2) {
+      cv.position.x = nx;
+      cv.position.z = nz;
+      cv.position.y += (sy - cv.position.y) * Math.min(1, dt * 12);
+    } else {
+      cv.speed *= 0.25;
+    }
+
+    // Spin every wheel block smoothly based on forward speed!
+    cv.wheelSpin -= cv.speed * dt * 2.1;
+    for (const wm of cv.wheelMeshes) {
+      wm.rotation.x = cv.wheelSpin;
+    }
+
+    cv.mesh.position.copy(cv.position);
+    cv.mesh.rotation.y = cv.yaw;
+    this.playerPos.copy(cv.position);
+
+    if (Math.abs(cv.speed) > 1.8) {
+      this.engineSoundTimer += dt;
+      if (this.engineSoundTimer >= 0.22) {
+        this.engineSoundTimer = 0;
+        sfx.playEnginePulse(Math.min(1, Math.abs(cv.speed) / cv.maxSpeed), false);
+      }
+    }
+  }
+
   private updateVehicleControl(v: LiveVehicle, dt: number) {
     v.yaw -= this.input.moveX * 2.3 * dt;
     this.yaw = v.yaw;
@@ -2532,7 +2778,7 @@ export class KrassmanEngine {
     const occupiedBeds = new Set<string>();
     const validBedIds = new Set<string>();
     for (const f of this.furnitureRecords) {
-      if (f.type === 'cama') validBedIds.add(f.id);
+      if (isBedFurniture(f.type)) validBedIds.add(f.id);
     }
 
     if (night) {
@@ -2607,11 +2853,29 @@ export class KrassmanEngine {
         n.hpBarFill.lookAt(this.camera.position);
       }
 
+      // 0. Krassman 3.0.0 Smart Danger Awareness: flee nearby collapsing buildings immediately!
+      const collapses = this.structuralPhysics.getActiveCollapseCenters();
+      if (collapses.length > 0) {
+        let nearestCollapse: THREE.Vector3 | null = null;
+        let minCD = 22;
+        for (const cc of collapses) {
+          const d = Math.hypot(cc.x - n.position.x, cc.z - n.position.z);
+          if (d < minCD) { minCD = d; nearestCollapse = cc; }
+        }
+        if (nearestCollapse) {
+          const away = n.position.clone().sub(nearestCollapse).setY(0);
+          if (away.lengthSq() < 0.01) away.set(1, 0, 0);
+          away.normalize().multiplyScalar(14);
+          this.walkUprightNpcToward(n, n.position.clone().add(away), 3.3, stepDt);
+          continue;
+        }
+      }
+
       // 1. Nighttime Strict 1-to-1 Bed Seeking & Sleeping (ALL units: villagers, military, AND enemies!)
       if (night && n.meta.faction !== 'mutante') {
         let myBed: PlacedFurnitureRecord | null = null;
         if (n.bedId) {
-          myBed = this.furnitureRecords.find((f) => f.id === n.bedId && f.type === 'cama') || null;
+          myBed = this.furnitureRecords.find((f) => f.id === n.bedId && isBedFurniture(f.type)) || null;
         }
         if (!myBed) {
           const freeBed = this.findNearestAvailableBed(n.position, 28, occupiedBeds);
@@ -2793,7 +3057,7 @@ export class KrassmanEngine {
     let best: PlacedFurnitureRecord | null = null;
     let bestD = maxDist;
     for (const f of this.furnitureRecords) {
-      if (f.type !== 'cama') continue;
+      if (!isBedFurniture(f.type)) continue;
       const d = Math.hypot(f.x - pos.x, f.z - pos.z);
       if (d < bestD) { bestD = d; best = f; }
     }
@@ -2808,7 +3072,7 @@ export class KrassmanEngine {
     let best: PlacedFurnitureRecord | null = null;
     let bestD = maxDist;
     for (const f of this.furnitureRecords) {
-      if (f.type !== 'cama' || occupied.has(f.id)) continue;
+      if (!isBedFurniture(f.type) || occupied.has(f.id)) continue;
       const d = Math.hypot(f.x - pos.x, f.z - pos.z);
       if (d < bestD) { bestD = d; best = f; }
     }
@@ -3064,6 +3328,13 @@ export class KrassmanEngine {
     for (let i = this.animals.length - 1; i >= 0; i--) {
       const a = this.animals[i];
       if (a.hp <= 0) {
+        if (a.type === 'oveja') {
+          this.giveItem(
+            { kind: 'block', id: String(BlockId.Wool), name: BLOCK_CATALOG[BlockId.Wool].name, icon: String(BlockId.Wool), blockId: BlockId.Wool },
+            2
+          );
+          this.callbacks.onToast('Obtuviste 2× Lana de Oveja');
+        }
         this.scene.remove(a.mesh);
         disposeObject3D(a.mesh);
         this.animals.splice(i, 1);
@@ -3146,6 +3417,15 @@ export class KrassmanEngine {
   }
 
   private updateCameraAndHighlight() {
+    if (this.activeCustomVehicle) {
+      const cv = this.activeCustomVehicle;
+      const behind = new THREE.Vector3(Math.sin(cv.yaw) * 8.2, 3.8, Math.cos(cv.yaw) * 8.2);
+      this.camera.position.copy(cv.position).add(behind);
+      this.camera.lookAt(cv.position.x, cv.position.y + 1.4, cv.position.z);
+      this.highlightBox.visible = false;
+      this.ghostPreview.hide();
+      return;
+    }
     if (this.activeVehicle) {
       const v = this.activeVehicle;
       const dist = v.meta.domain === 'air' ? 10.5 : v.meta.domain === 'water' ? 11.5 : 7.2;
@@ -3225,6 +3505,8 @@ export class KrassmanEngine {
       activeSlot: this.activeSlot,
       activeVehicle: this.activeVehicle,
       nearVehicle: this.activeVehicle ? null : this.findNearestVehicle(7.5),
+      activeCustomVehicle: this.activeCustomVehicle,
+      nearCustomVehicle: this.activeCustomVehicle ? null : this.findNearestCustomVehicle(7.5),
       screenFlashAlpha: this.nukes.screenFlashAlpha,
       armor: { ...this.armor },
       placementRotationDeg: this.placementRotationSteps * 90,

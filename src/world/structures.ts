@@ -86,9 +86,58 @@ export const STRUCTURE_CATALOG: Record<StructureId, StructureMeta> = {
   bodega_industrial: {
     id: 'bodega_industrial',
     name: 'Bodega Industrial',
-    icon: '🏭',
+    icon: 'bodega_industrial',
     category: 'edificio',
     hint: 'Nave industrial gris y naranja con cofres, mesas y acceso amplio',
+  },
+  rascacielos_escalonado: {
+    id: 'rascacielos_escalonado',
+    name: 'Rascacielos Escalonado',
+    icon: 'rascacielos_escalonado',
+    category: 'edificio',
+    hint: 'Torre alta escalonada de 6 pisos con terraza superior y oficinas',
+  },
+  torre_en_l: {
+    id: 'torre_en_l',
+    name: 'Torre en L',
+    icon: 'torre_en_l',
+    category: 'edificio',
+    hint: 'Edificio moderno con planta en forma de L y patio frontal',
+  },
+  edificio_puente: {
+    id: 'edificio_puente',
+    name: 'Torres con Puente Aéreo',
+    icon: 'edificio_puente',
+    category: 'edificio',
+    hint: 'Dos torres gemelas conectadas por un puente aéreo acristalado',
+  },
+  centro_comercial: {
+    id: 'centro_comercial',
+    name: 'Centro Comercial',
+    icon: 'centro_comercial',
+    category: 'edificio',
+    hint: 'Gran centro comercial de 2 niveles con tragaluz, tiendas y cofres',
+  },
+  torre_vidrio: {
+    id: 'torre_vidrio',
+    name: 'Torre de Vidrio Moderna',
+    icon: 'torre_vidrio',
+    category: 'edificio',
+    hint: 'Rascacielos moderno acristalado de 6 pisos con mirador',
+  },
+  fabrica_chimeneas: {
+    id: 'fabrica_chimeneas',
+    name: 'Fábrica con Chimeneas',
+    icon: 'fabrica_chimeneas',
+    category: 'edificio',
+    hint: 'Planta industrial con dos chimeneas altas, mesas de ingeniería y cofres',
+  },
+  oficinas_azotea: {
+    id: 'oficinas_azotea',
+    name: 'Oficinas con Azotea',
+    icon: 'oficinas_azotea',
+    category: 'edificio',
+    hint: 'Edificio corporativo con escritorios y azotea equipada con helipuerto',
   },
   casa_comun: {
     id: 'casa_comun',
@@ -254,6 +303,20 @@ export function getStructureFootprint(id: StructureId): StructureFootprint {
       return { minX: -6, maxX: 6, minY: 0, maxY: 5, minZ: -5, maxZ: 5, frontZ: 1 };
     case 'bodega_industrial':
       return { minX: -6, maxX: 6, minY: 0, maxY: 7, minZ: -5, maxZ: 5, frontZ: 1 };
+    case 'rascacielos_escalonado':
+      return { minX: -5, maxX: 5, minY: 0, maxY: 24, minZ: -5, maxZ: 5, frontZ: 1 };
+    case 'torre_en_l':
+      return { minX: -5, maxX: 5, minY: 0, maxY: 16, minZ: -5, maxZ: 5, frontZ: 1 };
+    case 'edificio_puente':
+      return { minX: -5, maxX: 5, minY: 0, maxY: 16, minZ: -4, maxZ: 4, frontZ: 1 };
+    case 'centro_comercial':
+      return { minX: -5, maxX: 5, minY: 0, maxY: 9, minZ: -5, maxZ: 5, frontZ: 1 };
+    case 'torre_vidrio':
+      return { minX: -4, maxX: 4, minY: 0, maxY: 23, minZ: -4, maxZ: 4, frontZ: 1 };
+    case 'fabrica_chimeneas':
+      return { minX: -5, maxX: 5, minY: 0, maxY: 14, minZ: -5, maxZ: 5, frontZ: 1 };
+    case 'oficinas_azotea':
+      return { minX: -5, maxX: 5, minY: 0, maxY: 14, minZ: -5, maxZ: 5, frontZ: 1 };
     case 'granja_animales':
       return { minX: -5, maxX: 5, minY: 0, maxY: 2, minZ: -5, maxZ: 5, frontZ: 1 };
     case 'estacion_petrolifera':
@@ -280,6 +343,7 @@ export interface StructurePlacementResult {
   vaultDoorsToAdd: Array<{ vaultNumber: number; x: number; y: number; z: number; rotY: number }>;
   animalsToAdd: Array<{ type: AnimalId; x: number; y: number; z: number }>;
   npcsToAdd: Array<{ type: NpcId; x: number; y: number; z: number }>;
+  siloMissilesToAdd?: Array<{ x: number; y: number; z: number }>;
   chestsLoot?: Array<{ x: number; y: number; z: number; entries: ChestSlotEntry[] }>;
   vaultBox?: VaultProtectedBox;
 }
@@ -798,6 +862,208 @@ export function stampStructure(
     return res;
   }
 
+  // === 7 NEW MEGACITY ARCHITECTURAL TYPOLOGIES (Krassman 3.0.0 — 14+ Total Building Shapes!) ===
+
+  if (id === 'rascacielos_escalonado') {
+    // 6-story stepped skyscraper with setback upper tiers & rooftop antenna
+    fillBox(-5, -1, -5, 5, -1, 5, BlockId.ConcreteGray);
+    // Lower tier (floors 0..2, y=0..11)
+    fillBox(-5, 0, -5, 5, 11, 5, BlockId.ConcreteBlue);
+    for (let f = 0; f < 3; f++) {
+      const fy = f * 4;
+      fillBox(-4, fy, -4, 4, fy + 2, 4, BlockId.Air);
+      for (const wx of [-3, -1, 1, 3]) {
+        put(wx, fy + 1, 5, BlockId.Glass); put(wx, fy + 2, 5, BlockId.Glass);
+        put(wx, fy + 1, -5, BlockId.Glass); put(wx, fy + 2, -5, BlockId.Glass);
+        put(5, fy + 1, wx, BlockId.Glass); put(-5, fy + 1, wx, BlockId.Glass);
+      }
+      put(0, fy + 3, 0, BlockId.TorchBlock);
+    }
+    // Mid setback tier (floors 3..4, y=12..19)
+    fillBox(-3, 12, -3, 3, 19, 3, BlockId.ConcreteLightBlue);
+    for (let f = 3; f < 5; f++) {
+      const fy = f * 4;
+      fillBox(-2, fy, -2, 2, fy + 2, 2, BlockId.Air);
+      for (const wx of [-2, 0, 2]) {
+        put(wx, fy + 1, 3, BlockId.Glass); put(wx, fy + 1, -3, BlockId.Glass);
+      }
+      put(0, fy + 3, 0, BlockId.TorchBlock);
+    }
+    // Penthouse spire (y=20..23)
+    fillBox(-2, 20, -2, 2, 23, 2, BlockId.ConcreteWhite);
+    fillBox(-1, 20, -1, 1, 22, 1, BlockId.Air);
+    put(0, 24, 0, BlockId.IronBlock);
+    put(0, 25, 0, BlockId.TorchBlock);
+    put(0, 0, 5, BlockId.DoorClosed);
+    put(0, 1, 5, BlockId.DoorClosedTop);
+    addFurniture('escritorio', -2.5, 0, -2.5, 0);
+    addFurniture('sofa', 2.2, 0, -2.2, 0);
+    addFurniture('cama_azul', -2.5, 0, 2, Math.PI);
+    return res;
+  }
+
+  if (id === 'torre_en_l') {
+    // L-shaped modern concrete & terracotta residential/office tower with corner plaza
+    fillBox(-5, -1, -5, 5, -1, 5, BlockId.ConcreteLightGray);
+    // Back wing (-5..5, z=-5..-1) + Left wing (x=-5..-1, z=-1..5)
+    fillBox(-5, 0, -5, 5, 15, -1, BlockId.ConcreteWhite);
+    fillBox(-5, 0, -1, -1, 15, 5, BlockId.ConcreteOrange);
+    for (let f = 0; f < 4; f++) {
+      const fy = f * 4;
+      fillBox(-4, fy, -4, 4, fy + 2, -2, BlockId.Air);
+      fillBox(-4, fy, -2, -2, fy + 2, 4, BlockId.Air);
+      for (const wx of [-3, 0, 3]) {
+        put(wx, fy + 1, -5, BlockId.Glass);
+        put(wx, fy + 1, -1, BlockId.Glass);
+      }
+      for (const wz of [0, 2, 4]) {
+        put(-5, fy + 1, wz, BlockId.Glass);
+        put(-1, fy + 1, wz, BlockId.Glass);
+      }
+      put(-3, fy + 3, -3, BlockId.TorchBlock);
+      put(2, fy + 3, -3, BlockId.TorchBlock);
+    }
+    put(-3, 0, 5, BlockId.DoorClosed);
+    put(-3, 1, 5, BlockId.DoorClosedTop);
+    addFurniture('cama_naranja', 2.5, 0, -3, 0);
+    addFurniture('mesa', -3, 0, 1.5, 0);
+    addFurniture('silla', -3, 0, 2.5, Math.PI);
+    return res;
+  }
+
+  if (id === 'edificio_puente') {
+    // Twin towers linked by an elevated glass skybridge at floors 2-3!
+    fillBox(-5, -1, -4, 5, -1, 4, BlockId.ConcreteGray);
+    // Left tower (-5..-2) & Right tower (2..5)
+    fillBox(-5, 0, -4, -2, 15, 4, BlockId.ConcreteCyan);
+    fillBox(2, 0, -4, 5, 15, 4, BlockId.ConcreteCyan);
+    for (let f = 0; f < 4; f++) {
+      const fy = f * 4;
+      fillBox(-4, fy, -3, -3, fy + 2, 3, BlockId.Air);
+      fillBox(3, fy, -3, 4, fy + 2, 3, BlockId.Air);
+      put(-3, fy + 1, 4, BlockId.Glass); put(3, fy + 1, 4, BlockId.Glass);
+      put(-3, fy + 3, 0, BlockId.TorchBlock); put(3, fy + 3, 0, BlockId.TorchBlock);
+    }
+    // Elevated Glass Skybridge (x=-1..1, y=8..11, z=-2..2)
+    fillBox(-1, 8, -2, 1, 8, 2, BlockId.ConcreteWhite);
+    fillBox(-1, 11, -2, 1, 11, 2, BlockId.ConcreteWhite);
+    fillBox(-2, 9, -1, 2, 10, 1, BlockId.Air);
+    fillBox(-1, 9, 2, 1, 10, 2, BlockId.Glass);
+    fillBox(-1, 9, -2, 1, 10, -2, BlockId.Glass);
+    put(-3, 0, 4, BlockId.DoorClosed); put(-3, 1, 4, BlockId.DoorClosedTop);
+    put(3, 0, 4, BlockId.DoorClosed); put(3, 1, 4, BlockId.DoorClosedTop);
+    addFurniture('escritorio', -3.5, 0, -1.5, 0);
+    addFurniture('cama_cian', 3.5, 0, -1.5, 0);
+    return res;
+  }
+
+  if (id === 'centro_comercial') {
+    // Wide 2-story Shopping Mall with skylight glass roof & colorful storefront
+    fillBox(-5, -1, -5, 5, -1, 5, BlockId.ConcreteWhite);
+    fillBox(-5, 0, -5, 5, 8, 5, BlockId.ConcreteLightGray);
+    fillBox(-4, 0, -4, 4, 3, 4, BlockId.Air);
+    fillBox(-4, 4, -4, 4, 4, 4, BlockId.ConcreteWhite);
+    fillBox(-2, 4, -2, 2, 4, 2, BlockId.Air); // central atrium opening
+    fillBox(-4, 5, -4, 4, 7, 4, BlockId.Air);
+    fillBox(-3, 8, -3, 3, 8, 3, BlockId.Glass); // skylight roof
+    // Colorful mall sign stripe
+    for (let x = -5; x <= 5; x++) put(x, 4, 5, x % 2 === 0 ? BlockId.ConcretePink : BlockId.ConcreteYellow);
+    for (let x = -3; x <= 3; x++) {
+      if (x === 0 || x === -1) {
+        put(x, 0, 5, BlockId.DoorClosed); put(x, 1, 5, BlockId.DoorClosedTop);
+      } else {
+        put(x, 1, 5, BlockId.Glass); put(x, 2, 5, BlockId.Glass);
+      }
+    }
+    put(-3, 3, 0, BlockId.TorchBlock); put(3, 3, 0, BlockId.TorchBlock);
+    addFurniture('mesa', -2.5, 0, -2.5, 0);
+    addFurniture('sofa', 2.5, 0, -2.5, 0);
+    addChestWithLoot(0, 0, -3.5, 0, [
+      lootTool('pan', 'Pan de Trigo', 'pan', 8),
+      lootTool('beber_jugo', 'Jugo de Manzana', 'beber_jugo', 6),
+      lootBlock(BlockId.Wool, 'Lana', 12),
+    ]);
+    return res;
+  }
+
+  if (id === 'torre_vidrio') {
+    // Sleek 6-story modern glass curtain-wall skyscraper with steel corner columns
+    fillBox(-4, -1, -4, 4, -1, 4, BlockId.ConcreteGray);
+    for (let f = 0; f < 6; f++) {
+      const fy = f * 4;
+      fillBox(-4, fy, -4, 4, fy + 3, 4, BlockId.Glass);
+      fillBox(-3, fy, -3, 3, fy + 2, 3, BlockId.Air);
+      fillBox(-4, fy + 3, -4, 4, fy + 3, 4, BlockId.ConcreteGray);
+      // Dark corner structural columns
+      for (const cx of [-4, 4]) {
+        for (const cz of [-4, 4]) {
+          for (let dy = 0; dy <= 3; dy++) put(cx, fy + dy, cz, BlockId.ConcreteBlack);
+        }
+      }
+      put(0, fy + 3, 0, BlockId.TorchBlock);
+    }
+    put(0, 0, 4, BlockId.DoorClosed); put(0, 1, 4, BlockId.DoorClosedTop);
+    addFurniture('escritorio', -2, 0, -2, 0);
+    addFurniture('televisor', 2, 0, -2, 0);
+    addFurniture('cama_blanca', 0, 0, -2.5, 0);
+    return res;
+  }
+
+  if (id === 'fabrica_chimeneas') {
+    // Brick & dark concrete industrial factory with 2 tall smokestacks
+    fillBox(-5, -1, -5, 5, -1, 5, BlockId.ConcreteGray);
+    fillBox(-5, 0, -5, 5, 5, 5, BlockId.Brick);
+    fillBox(-4, 0, -4, 4, 4, 4, BlockId.Air);
+    fillBox(-5, 5, -5, 5, 5, 5, BlockId.ConcreteBlack);
+    // Two tall industrial chimneys on back corners
+    for (const cx of [-4, 3]) {
+      fillBox(cx, 5, -4, cx + 1, 13, -3, BlockId.ConcreteGray);
+      fillBox(cx, 12, -4, cx + 1, 12, -3, BlockId.ConcreteOrange);
+    }
+    fillBox(-1, 0, 5, 1, 2, 5, BlockId.Air);
+    put(-3, 2, 5, BlockId.Glass); put(3, 2, 5, BlockId.Glass);
+    put(0, 4, 0, BlockId.TorchBlock);
+    put(-3, 0, -2, BlockId.CraftingTable);
+    addFurniture('mesa_ingenieria', 2.5, 0, -2.5, 0);
+    addChestWithLoot(-2.5, 0, 2, Math.PI, [
+      lootBlock(BlockId.IronOre, 'Mena Hierro', 16),
+      lootBlock(BlockId.CoalOre, 'Mena Carbón', 16),
+      lootBlock(BlockId.VehicleWheel, 'Rueda de Vehículo', 4),
+    ]);
+    return res;
+  }
+
+  if (id === 'oficinas_azotea') {
+    // 3-story corporate office building with rooftop helipad & lounge
+    fillBox(-5, -1, -5, 5, -1, 5, BlockId.ConcreteLightGray);
+    fillBox(-5, 0, -5, 5, 11, 5, BlockId.ConcreteLightGray);
+    for (let f = 0; f < 3; f++) {
+      const fy = f * 4;
+      fillBox(-4, fy, -4, 4, fy + 2, 4, BlockId.Air);
+      for (const wx of [-3, -1, 1, 3]) {
+        put(wx, fy + 1, 5, BlockId.Glass); put(wx, fy + 1, -5, BlockId.Glass);
+      }
+      put(0, fy + 3, 0, BlockId.TorchBlock);
+    }
+    // Rooftop parapet + Helipad 'H' marking in yellow concrete
+    for (let x = -5; x <= 5; x++) {
+      put(x, 12, 5, BlockId.ConcreteGray); put(x, 12, -5, BlockId.ConcreteGray);
+    }
+    for (let z = -5; z <= 5; z++) {
+      put(-5, 12, z, BlockId.ConcreteGray); put(5, 12, z, BlockId.ConcreteGray);
+    }
+    for (let z = -2; z <= 2; z++) {
+      put(-2, 11, z, BlockId.ConcreteYellow);
+      put(2, 11, z, BlockId.ConcreteYellow);
+    }
+    for (let x = -1; x <= 1; x++) put(x, 11, 0, BlockId.ConcreteYellow);
+    put(0, 0, 5, BlockId.DoorClosed); put(0, 1, 5, BlockId.DoorClosedTop);
+    addFurniture('escritorio', -2.5, 0, -2, 0);
+    addFurniture('escritorio', 2.5, 0, -2, 0);
+    addFurniture('silla', -2.5, 0, -1, Math.PI);
+    return res;
+  }
+
   if (id === 'granja_animales') {
     fillBox(-5, -1, -5, 5, -1, 5, BlockId.Grass);
     for (let x = -5; x <= 5; x++) {
@@ -858,11 +1124,11 @@ export function stampStructure(
     fillBox(-3, -depth, -3, 3, 0, 3, BlockId.VaultWall);
     fillBox(-2, -depth + 1, -2, 2, -1, 2, BlockId.Air);
     fillBox(-1, 0, -1, 1, 0, 1, BlockId.SiloHatch);
-    for (let y = -depth + 1; y <= -2; y++) {
-      put(0, y, 0, y === -2 ? BlockId.NukeBomb : BlockId.IronBlock);
-    }
     put(-2, -2, -2, BlockId.TorchBlock);
+    put(2, -2, 2, BlockId.TorchBlock);
     addFurniture('consola_silo', 0, 1, 3.2, 0);
+    // Exact 3D Silo Missile (white body, red nose tip, 2-row checkered band, 2 dark-gray nozzles)
+    res.siloMissilesToAdd = [{ x: bx + 0.5, y: by - depth + 3.2, z: bz + 0.5 }];
     return res;
   }
 

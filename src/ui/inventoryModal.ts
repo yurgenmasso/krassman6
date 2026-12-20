@@ -7,10 +7,13 @@ import {
   BUCKET_ITEMS,
   CONCRETE_BLOCKS,
   CROP_SEEDS,
+  DYE_ITEMS,
+  FLOWER_BLOCKS,
   FOOD_ITEMS,
   MINERAL_BLOCKS,
   SHOTGUN_CATALOG,
   TOOLS_CATALOG,
+  VEHICLE_PART_BLOCKS,
 } from '../data/catalog';
 import { CRAFTING_RECIPES } from '../data/crafting';
 import { FURNITURE_LIST } from '../mods/furniture';
@@ -20,6 +23,7 @@ import { STRUCTURE_LIST } from '../world/structures';
 import { NPC_LIST } from '../mods/npcs';
 import { ANIMAL_LIST } from '../mods/animals';
 import { KrassmanEngine } from '../engine/gameEngine';
+import { getItemIconUrl, getTabIconUrl } from './itemIcons';
 import { sfx } from '../audio/sfx';
 
 const DESIGNER_PALETTE = [
@@ -71,7 +75,14 @@ export class InventoryModal {
     this.uiRoot.appendChild(this.overlay);
   }
 
+  public isOpen(): boolean {
+    return !this.overlay.classList.contains('hidden');
+  }
+
   public open(initialTab?: InventoryTab) {
+    if (document.pointerLockElement) {
+      document.exitPointerLock();
+    }
     this.engine.paused = true;
     this.showDesigner = false;
     if (initialTab === 'crafteo_basico' || initialTab === 'crafteo_avanzado') {
@@ -110,30 +121,42 @@ export class InventoryModal {
     }
 
     if (tab === 'bloques') {
-      const blocks: GridEntry[] = [...BASIC_BLOCKS, ...CONCRETE_BLOCKS, ...MINERAL_BLOCKS].map((bId) => ({
+      const blocks: GridEntry[] = [
+        ...BASIC_BLOCKS,
+        ...VEHICLE_PART_BLOCKS,
+        ...FLOWER_BLOCKS,
+        ...CONCRETE_BLOCKS,
+        ...MINERAL_BLOCKS,
+      ].map((bId) => ({
         kind: 'block',
         id: String(bId),
         name: BLOCK_CATALOG[bId].name,
-        icon: '🧱',
+        icon: String(bId),
         blockId: bId,
+      }));
+      const dyes: GridEntry[] = DYE_ITEMS.map((d) => ({
+        kind: 'tool',
+        id: d.id,
+        name: d.name,
+        icon: d.id,
       }));
       const buckets: GridEntry[] = BUCKET_ITEMS.map((b) => ({
         kind: 'tool',
         id: b.id,
         name: b.name,
-        icon: b.icon,
+        icon: b.id,
       }));
       const cropsAndFood: GridEntry[] = [
-        ...CROP_SEEDS.map((s) => ({ kind: 'tool' as const, id: s.id, name: s.name, icon: s.icon })),
-        ...FOOD_ITEMS.map((f) => ({ kind: 'tool' as const, id: f.id, name: f.name, icon: f.icon })),
+        ...CROP_SEEDS.map((s) => ({ kind: 'tool' as const, id: s.id, name: s.name, icon: s.id })),
+        ...FOOD_ITEMS.map((f) => ({ kind: 'tool' as const, id: f.id, name: f.name, icon: f.id })),
       ];
-      return [...blocks, ...buckets, ...cropsAndFood];
+      return [...blocks, ...dyes, ...buckets, ...cropsAndFood];
     }
 
     if (tab === 'bombas') {
       return [
-        { kind: 'tool', id: 'detonador_nuclear', name: 'Detonador Nuclear', icon: '📟' },
-        ...NUKE_LIST.map((n) => ({ kind: 'nuke' as const, id: n.id, name: n.name, icon: n.icon })),
+        { kind: 'tool', id: 'detonador_nuclear', name: 'Detonador Nuclear', icon: 'detonador_nuclear' },
+        ...NUKE_LIST.map((n) => ({ kind: 'nuke' as const, id: n.id, name: n.name, icon: n.id })),
       ];
     }
 
@@ -143,17 +166,24 @@ export class InventoryModal {
           kind: 'tool' as const,
           id: s.id,
           name: s.name,
-          icon: s.icon,
+          icon: s.id,
         })),
         ...TOOLS_CATALOG.filter((t) => t.id !== 'detonador_nuclear').map((t) => ({
           kind: 'tool' as const,
           id: t.id,
           name: t.name,
-          icon: t.icon,
+          icon: t.id,
         })),
-        ...VEHICLE_LIST.map((v) => ({ kind: 'vehicle' as const, id: v.id, name: v.name, icon: v.icon })),
-        ...NPC_LIST.map((n) => ({ kind: 'npc' as const, id: n.id, name: n.name, icon: n.icon })),
-        ...ANIMAL_LIST.map((a) => ({ kind: 'animal' as const, id: a.id, name: a.name, icon: a.icon })),
+        ...VEHICLE_PART_BLOCKS.map((bId) => ({
+          kind: 'block' as const,
+          id: String(bId),
+          name: BLOCK_CATALOG[bId].name,
+          icon: String(bId),
+          blockId: bId,
+        })),
+        ...VEHICLE_LIST.map((v) => ({ kind: 'vehicle' as const, id: v.id, name: v.name, icon: v.id })),
+        ...NPC_LIST.map((n) => ({ kind: 'npc' as const, id: n.id, name: n.name, icon: n.id })),
+        ...ANIMAL_LIST.map((a) => ({ kind: 'animal' as const, id: a.id, name: a.name, icon: a.id })),
       ];
     }
 
@@ -164,14 +194,9 @@ export class InventoryModal {
     return [];
   }
 
-  private renderEntryIcon(entry: { kind: string; blockId?: BlockId; icon: string; name: string }, size = 'w-7 h-7'): string {
-    if (entry.kind === 'block' && entry.blockId) {
-      const preview = this.engine.atlas.tilePreviews.get(entry.blockId);
-      if (preview) {
-        return `<img src="${preview}" class="${size}" style="image-rendering:pixelated" alt="${entry.name}" />`;
-      }
-    }
-    return `<span class="text-lg sm:text-xl leading-none">${entry.icon}</span>`;
+  private renderEntryIcon(entry: { kind: HotbarItem['kind']; id: string; blockId?: BlockId; name: string }, size = 'w-7 h-7'): string {
+    const src = getItemIconUrl(this.engine.atlas, entry);
+    return `<img src="${src}" class="${size}" style="image-rendering:pixelated" alt="${entry.name}" />`;
   }
 
   private render() {
@@ -186,36 +211,33 @@ export class InventoryModal {
     }
 
     const isSurvival = this.engine.settings.mode === 'supervivencia';
-    const grassPreview = this.engine.atlas.tilePreviews.get(BlockId.Grass);
 
-    // Exact 7 vertical left tabs with icon + label
-    const tabs: Array<{ id: InventoryTab; label: string; iconHtml: string }> = [
-      { id: 'muebles', label: 'Muebles', iconHtml: '<span class="text-lg">🛏️</span>' },
-      {
-        id: 'bloques',
-        label: 'Bloques',
-        iconHtml: grassPreview
-          ? `<img src="${grassPreview}" class="w-5 h-5" style="image-rendering:pixelated" alt="Bloques" />`
-          : '<span class="text-lg">🟩</span>',
-      },
-      { id: 'bombas', label: 'Bombas', iconHtml: '<span class="text-lg">☢️</span>' },
-      { id: 'armas', label: 'Armas', iconHtml: '<span class="text-lg">🔫</span>' },
-      { id: 'edificios', label: 'Edificios', iconHtml: '<span class="text-lg">🏢</span>' },
-      { id: 'creador', label: 'Creador', iconHtml: '<span class="text-lg">🎨</span>' },
-      { id: 'inventario', label: 'Inventario', iconHtml: '<span class="text-lg">🧰</span>' },
+    // Exact 7 vertical left tabs with Canvas pixel-art thumbnails (ZERO emojis!)
+    const tabList: Array<{ id: InventoryTab; label: string }> = [
+      { id: 'muebles', label: 'Muebles' },
+      { id: 'bloques', label: 'Bloques' },
+      { id: 'bombas', label: 'Bombas' },
+      { id: 'armas', label: 'Armas' },
+      { id: 'edificios', label: 'Edificios' },
+      { id: 'creador', label: 'Creador' },
+      { id: 'inventario', label: 'Inventario' },
     ];
+    const tabs = tabList.map((t) => ({
+      ...t,
+      iconHtml: `<img src="${getTabIconUrl(this.engine.atlas, t.id)}" class="w-6 h-6" style="image-rendering:pixelated" alt="${t.label}" />`,
+    }));
 
     this.overlay.innerHTML = `
       <div class="inv-panel w-full max-w-5xl h-[93vh] max-h-[580px] flex flex-col p-2 sm:p-3">
         <!-- HEADER -->
         <div class="flex items-center justify-between pb-1.5 border-b-2 border-[#8a734a] shrink-0">
           <div class="flex items-center gap-2 flex-wrap">
-            <span class="font-black text-xs sm:text-sm">📦 ${FULL_TITLE}</span>
+            <span class="font-black text-xs sm:text-sm">${FULL_TITLE}</span>
             <span class="text-[10px] bg-[#b89f72] px-2 py-0.5 border border-[#5c4028] font-bold">
               Ranura #${this.engine.activeSlot + 1} • Stack máx. ${MAX_STACK_SIZE} • ${isSurvival ? 'Supervivencia' : 'Creativo'}
             </span>
           </div>
-          <button id="inv-close" class="inv-slot px-3 py-1 font-black text-xs hover:bg-[#f5d784]">✕ CERRAR</button>
+          <button id="inv-close" class="inv-slot px-3 py-1 font-black text-xs hover:bg-[#f5d784]">CERRAR</button>
         </div>
 
         <!-- BODY: LEFT 7 VERTICAL TABS + RIGHT 9x5 GRID & SEPARATED 9-SLOT HOTBAR -->
@@ -295,17 +317,17 @@ export class InventoryModal {
       return `
         <div class="space-y-2.5 p-1">
           <div class="flex items-center justify-between text-xs font-black">
-            <span>🎨 CREADOR DE BLOQUES 34×34 (${this.engine.customBlocks.length} / ${MAX_CUSTOM_BLOCKS})</span>
+            <span>CREADOR DE BLOQUES 34×34 (${this.engine.customBlocks.length} / ${MAX_CUSTOM_BLOCKS})</span>
           </div>
           <button id="btn-open-designer" class="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm border-2 border-[#2b1d12] shadow">
-            ✏️ Abrir Lienzo 34×34 (Crear / Editar Bloque)
+            Abrir Lienzo 34×34 (Crear / Editar Bloque)
           </button>
           <div class="grid grid-cols-5 sm:grid-cols-9 gap-1">
             ${this.engine.customBlocks
               .map(
                 (cb) => `
               <button data-kind="block" data-id="${cb.blockId}" title="${cb.name}" class="inv-item inv-slot h-12 p-1 flex flex-col items-center justify-center hover:bg-[#f5d784]">
-                <img src="${this.engine.atlas.tilePreviews.get(cb.blockId)}" class="w-7 h-7 border border-black/40" style="image-rendering:pixelated" alt="${cb.name}" />
+                <img src="${getItemIconUrl(this.engine.atlas, { kind: 'block', id: String(cb.blockId), blockId: cb.blockId })}" class="w-7 h-7" style="image-rendering:pixelated" alt="${cb.name}" />
                 <span class="text-[8px] font-black truncate w-full text-center">${cb.name}</span>
               </button>`
               )
@@ -338,15 +360,15 @@ export class InventoryModal {
           <!-- Armor Bar -->
           <div class="bg-[#b89f72] border border-[#5c4028] p-2 flex flex-wrap items-center justify-between gap-2">
             <div class="text-xs font-black">
-              🛡️ ARMADURA ${antiRad ? '<span class="text-emerald-900">• ☢️ Plomo Anti-Radiación</span>' : ''}
+              ARMADURA ${antiRad ? '<span class="text-emerald-900">• Plomo Anti-Radiación</span>' : ''}
             </div>
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 flex-1">
               ${(
                 [
-                  ['casco', '🪖 Casco'],
-                  ['pechera', '🦺 Pechera'],
-                  ['pantalon', '👖 Pantalón'],
-                  ['botas', '🥾 Botas'],
+                  ['casco', 'Casco'],
+                  ['pechera', 'Pechera'],
+                  ['pantalon', 'Pantalón'],
+                  ['botas', 'Botas'],
                 ] as Array<[ArmorSlot, string]>
               )
                 .map(
@@ -355,7 +377,7 @@ export class InventoryModal {
                   <span>${label}</span>
                   <span class="px-1 py-0.5 text-[9px] border border-black/40" style="background:${ARMOR_TIERS[armor[slot]].color};color:${
                     armor[slot] === 'oro' || armor[slot] === 'hierro' ? '#0f172a' : '#fff'
-                  }">${ARMOR_TIERS[armor[slot]].name}</span>
+                  }">${ARMOR_TIERS[armor[slot]].name.replace(/\s*☢️?/g, '')}</span>
                 </button>`
                 )
                 .join('')}
@@ -363,7 +385,7 @@ export class InventoryModal {
           </div>
 
           <div class="text-[10px] font-black text-[#2b1d12]">
-            🎒 MOCHILA PERSONAL (stacks de ${MAX_STACK_SIZE} • toca un objeto para equiparlo en la ranura #${this.engine.activeSlot + 1})
+            MOCHILA PERSONAL (stacks de ${MAX_STACK_SIZE} • selecciona un objeto para equiparlo en la ranura #${this.engine.activeSlot + 1})
           </div>
           <div class="grid grid-cols-9 gap-1">
             ${Array.from({ length: 27 }, (_, idx) => {
@@ -381,7 +403,7 @@ export class InventoryModal {
             }).join('')}
           </div>
           <div class="text-[10px] font-bold text-[#4a3420] text-center">
-            💡 Para fabricar objetos, coloca o toca una <b>Mesa de Crafteo</b> en el mundo.
+            Para fabricar objetos, coloca o interactúa con una <b>Mesa de Crafteo</b> en el mundo.
           </div>
         </div>
       `;
@@ -391,8 +413,7 @@ export class InventoryModal {
     if (this.engine.settings.mode === 'supervivencia') {
       return `
         <div class="h-full flex flex-col items-center justify-center text-center p-4 gap-2">
-          <div class="text-2xl">❤️</div>
-          <div class="text-xs font-black">Modo Supervivencia</div>
+          <div class="text-sm font-black">Modo Supervivencia</div>
           <div class="text-[11px] font-bold text-[#4a3420] max-w-sm">
             En Supervivencia el catálogo creativo está bloqueado. Usa la pestaña <b>Inventario</b> para ver tu mochila/armadura o interactúa con una <b>Mesa de Crafteo</b> para fabricar.
           </div>
@@ -431,7 +452,8 @@ export class InventoryModal {
       <div class="inv-panel w-full max-w-3xl h-[88vh] max-h-[540px] flex flex-col p-3">
         <div class="flex items-center justify-between pb-2 border-b-2 border-[#8a734a] mb-2 shrink-0">
           <div class="flex items-center gap-2">
-            <span class="font-black text-sm sm:text-base">🔨 MESA DE CRAFTEO</span>
+            <img src="${getItemIconUrl(this.engine.atlas, { kind: 'block', id: String(BlockId.CraftingTable), blockId: BlockId.CraftingTable })}" class="w-6 h-6" style="image-rendering:pixelated" alt="Mesa de Crafteo" />
+            <span class="font-black text-sm sm:text-base">MESA DE CRAFTEO</span>
             <button data-craft-tier="basico" class="craft-tier-btn px-2.5 py-1 text-xs font-black ${
               tier === 'basico' ? 'bg-[#f5ebd6] border-3 border-red-600 text-red-800' : 'inv-slot'
             }">Básico</button>
@@ -439,24 +461,25 @@ export class InventoryModal {
               tier === 'avanzado' ? 'bg-[#f5ebd6] border-3 border-red-600 text-red-800' : 'inv-slot'
             }">Avanzado</button>
           </div>
-          <button id="inv-close" class="inv-slot px-3 py-1 font-black text-xs hover:bg-[#f5d784]">✕ CERRAR</button>
+          <button id="inv-close" class="inv-slot px-3 py-1 font-black text-xs hover:bg-[#f5d784]">CERRAR</button>
         </div>
 
         <div class="flex-1 bg-[#cbb283] border-2 border-[#5c4028] p-2 overflow-y-auto space-y-1.5">
           ${list
             .map((r) => {
               const ok = this.engine.canCraft(r);
+              const imgUrl = getItemIconUrl(this.engine.atlas, r.result);
               return `
                 <div class="inv-slot p-2 flex items-center justify-between gap-2">
                   <div class="flex items-center gap-2 min-w-0">
-                    <span class="text-2xl shrink-0">${r.icon}</span>
+                    <img src="${imgUrl}" class="w-8 h-8 shrink-0" style="image-rendering:pixelated" alt="${r.name}" />
                     <div class="min-w-0">
                       <div class="text-xs font-black truncate">${r.name}</div>
                       <div class="text-[10px] text-[#4a3420]">${r.ingredients.map((i) => `${i.count}× ${i.label}`).join(' + ')}</div>
                     </div>
                   </div>
-                  <button data-craft="${r.id}" class="craft-btn px-3 py-1.5 font-black text-xs border-2 border-[#2b1d12] shrink-0 ${
-                    ok ? 'bg-emerald-600 text-white' : 'bg-stone-400 text-stone-700'
+                  <button data-craft="${r.id}" ${!ok ? 'disabled' : ''} class="craft-btn px-3 py-1.5 font-black text-xs border-2 border-[#2b1d12] shrink-0 ${
+                    ok ? 'bg-emerald-600 text-white cursor-pointer' : 'bg-stone-400 text-stone-700 opacity-65 cursor-not-allowed'
                   }">
                     Fabricar
                   </button>
@@ -497,11 +520,13 @@ export class InventoryModal {
     if (kind === 'tool') {
       if (id in SHOTGUN_CATALOG) {
         const sg = SHOTGUN_CATALOG[id as ShotgunId];
-        return { kind: 'tool', id, name: sg.name, icon: sg.icon };
+        return { kind: 'tool', id, name: sg.name, icon: sg.id };
       }
+      const dye = DYE_ITEMS.find((d) => d.id === id);
+      if (dye) return { kind: 'tool', id, name: dye.name, icon: dye.id };
       const allTools = [...TOOLS_CATALOG, ...BUCKET_ITEMS, ...CROP_SEEDS, ...FOOD_ITEMS];
-      const found = allTools.find((x) => x.id === id) || { name: id, icon: '🔧' };
-      return { kind: 'tool', id, name: found.name, icon: found.icon };
+      const found = allTools.find((x) => x.id === id) || { name: id, icon: id };
+      return { kind: 'tool', id, name: found.name, icon: id };
     }
     if (kind === 'furniture') {
       const f = FURNITURE_LIST.find((x) => x.id === id) || { name: id, icon: '🪑' };
@@ -592,7 +617,7 @@ export class InventoryModal {
     this.overlay.innerHTML = `
       <div class="inv-panel w-full max-w-2xl max-h-[94vh] flex flex-col p-3 overflow-y-auto">
         <div class="flex items-center justify-between pb-2 border-b-2 border-[#8a734a]">
-          <span class="font-black text-sm sm:text-base">🎨 CREADOR DE BLOQUES 3D (34×34 • ${this.engine.customBlocks.length}/${MAX_CUSTOM_BLOCKS})</span>
+          <span class="font-black text-sm sm:text-base">CREADOR DE BLOQUES 3D (34×34 • ${this.engine.customBlocks.length}/${MAX_CUSTOM_BLOCKS})</span>
           <button id="des-back" class="inv-slot px-3 py-1 font-black text-xs">← Volver</button>
         </div>
 
@@ -603,9 +628,9 @@ export class InventoryModal {
             <input id="des-name" type="text" maxlength="18" value="${this.blockName}" class="w-full px-2.5 py-1.5 bg-[#f5ebd6] border-2 border-[#5c4028] font-bold text-xs text-[#2b1d12]" placeholder="Nombre de tu bloque..." />
 
             <div class="grid grid-cols-3 gap-1.5">
-              <button data-tool="pencil" class="des-tool py-1.5 text-xs font-black ${this.tool === 'pencil' ? 'inv-slot-active' : 'inv-slot'}">✏️ Lápiz</button>
-              <button data-tool="eraser" class="des-tool py-1.5 text-xs font-black ${this.tool === 'eraser' ? 'inv-slot-active' : 'inv-slot'}">🧽 Borrar</button>
-              <button data-tool="fill" class="des-tool py-1.5 text-xs font-black ${this.tool === 'fill' ? 'inv-slot-active' : 'inv-slot'}">🪣 Bote</button>
+              <button data-tool="pencil" class="des-tool py-1.5 text-xs font-black ${this.tool === 'pencil' ? 'inv-slot-active' : 'inv-slot'}">Lápiz</button>
+              <button data-tool="eraser" class="des-tool py-1.5 text-xs font-black ${this.tool === 'eraser' ? 'inv-slot-active' : 'inv-slot'}">Borrar</button>
+              <button data-tool="fill" class="des-tool py-1.5 text-xs font-black ${this.tool === 'fill' ? 'inv-slot-active' : 'inv-slot'}">Relleno</button>
             </div>
 
             <div class="grid grid-cols-8 gap-1">
@@ -618,7 +643,7 @@ export class InventoryModal {
             </div>
 
             <button id="des-save" class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm border-2 border-[#2b1d12] mt-1">
-              💾 Guardar Bloque 3D y Equipar
+              Guardar Bloque 3D y Equipar
             </button>
           </div>
         </div>

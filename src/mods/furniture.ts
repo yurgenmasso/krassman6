@@ -8,27 +8,57 @@ export interface FurnitureMeta {
   hint: string;
 }
 
+export const BED_COLORS: Record<string, number> = {
+  cama: 0xdc2626,
+  cama_roja: 0xdc2626,
+  cama_amarilla: 0xeab308,
+  cama_azul: 0x2563eb,
+  cama_morada: 0x7e22ce,
+  cama_naranja: 0xea580c,
+  cama_rosa: 0xec4899,
+  cama_blanca: 0xf1f5f9,
+  cama_cian: 0x0891b2,
+  cama_magenta: 0xc026d3,
+  cama_negra: 0x18181b,
+  cama_verde: 0x15803d,
+};
+
+export function isBedFurniture(type: FurnitureId): boolean {
+  return type === 'cama' || type.startsWith('cama_');
+}
+
 export const FURNITURE_CATALOG: Record<FurnitureId, FurnitureMeta> = {
-  cama: { id: 'cama', name: 'Cama', icon: '🛏️', hint: 'El jugador y todas las personas duermen aquí de noche' },
-  mesa: { id: 'mesa', name: 'Mesa', icon: '🪵', hint: 'Mesa de madera pulida' },
-  silla: { id: 'silla', name: 'Silla', icon: '🪑', hint: 'Silla con respaldo estilizado' },
-  sofa: { id: 'sofa', name: 'Sofá', icon: '🛋️', hint: 'Sofá moderno acolchado' },
-  escritorio: { id: 'escritorio', name: 'Escritorio', icon: '🖥️', hint: 'Escritorio con monitor panorámico' },
-  cofre: { id: 'cofre', name: 'Cofre', icon: '🧰', hint: 'Cofre reforzado de almacenamiento' },
-  televisor: { id: 'televisor', name: 'Televisor HD', icon: '📺', hint: 'Pantalla moderna sobre mueble' },
-  consola_videojuegos: { id: 'consola_videojuegos', name: 'Consola Juegos', icon: '🎮', hint: 'Consola con 2 mandos inalámbricos' },
-  consola_control: { id: 'consola_control', name: 'Consola Refugio', icon: '🎛️', hint: 'Terminal iluminada de mando para refugios' },
+  cama: { id: 'cama', name: 'Cama Roja', icon: 'cama_roja', hint: 'El jugador y todas las personas duermen aquí de noche' },
+  cama_roja: { id: 'cama_roja', name: 'Cama Roja', icon: 'cama_roja', hint: 'Cama teñida de rojo para dormir de noche' },
+  cama_amarilla: { id: 'cama_amarilla', name: 'Cama Amarilla', icon: 'cama_amarilla', hint: 'Cama teñida de amarillo para dormir de noche' },
+  cama_azul: { id: 'cama_azul', name: 'Cama Azul', icon: 'cama_azul', hint: 'Cama teñida de azul para dormir de noche' },
+  cama_morada: { id: 'cama_morada', name: 'Cama Morada', icon: 'cama_morada', hint: 'Cama teñida de morado para dormir de noche' },
+  cama_naranja: { id: 'cama_naranja', name: 'Cama Naranja', icon: 'cama_naranja', hint: 'Cama teñida de naranja para dormir de noche' },
+  cama_rosa: { id: 'cama_rosa', name: 'Cama Rosa', icon: 'cama_rosa', hint: 'Cama teñida de rosa para dormir de noche' },
+  cama_blanca: { id: 'cama_blanca', name: 'Cama Blanca', icon: 'cama_blanca', hint: 'Cama teñida de blanco para dormir de noche' },
+  cama_cian: { id: 'cama_cian', name: 'Cama Cian', icon: 'cama_cian', hint: 'Cama teñida de cian para dormir de noche' },
+  cama_magenta: { id: 'cama_magenta', name: 'Cama Magenta', icon: 'cama_magenta', hint: 'Cama teñida de magenta para dormir de noche' },
+  cama_negra: { id: 'cama_negra', name: 'Cama Negra', icon: 'cama_negra', hint: 'Cama teñida de negro para dormir de noche' },
+  cama_verde: { id: 'cama_verde', name: 'Cama Verde', icon: 'cama_verde', hint: 'Cama teñida de verde para dormir de noche' },
+  mesa: { id: 'mesa', name: 'Mesa', icon: 'mesa', hint: 'Mesa de madera pulida' },
+  silla: { id: 'silla', name: 'Silla', icon: 'silla', hint: 'Silla con respaldo estilizado' },
+  sofa: { id: 'sofa', name: 'Sofá', icon: 'sofa', hint: 'Sofá moderno acolchado' },
+  escritorio: { id: 'escritorio', name: 'Escritorio', icon: 'escritorio', hint: 'Escritorio con monitor panorámico' },
+  cofre: { id: 'cofre', name: 'Cofre', icon: 'cofre', hint: 'Cofre reforzado de almacenamiento' },
+  televisor: { id: 'televisor', name: 'Televisor HD', icon: 'televisor', hint: 'Pantalla moderna sobre mueble' },
+  consola_videojuegos: { id: 'consola_videojuegos', name: 'Consola Juegos', icon: 'consola_videojuegos', hint: 'Consola con 2 mandos inalámbricos' },
+  consola_control: { id: 'consola_control', name: 'Consola Refugio', icon: 'consola_control', hint: 'Terminal iluminada de mando para refugios' },
   consola_silo: {
     id: 'consola_silo',
     name: 'Consola Silo Nuclear',
-    icon: '📡',
+    icon: 'consola_silo',
     hint: 'Tócala para elegir coordenadas en el mapa y lanzar misil nuclear',
   },
-  mesa_trabajo: { id: 'mesa_trabajo', name: 'Mesa Crafteo Básico', icon: '🔨', hint: 'Abre el menú de Crafteo Básico' },
-  mesa_ingenieria: { id: 'mesa_ingenieria', name: 'Mesa Ingeniería', icon: '🛠️', hint: 'Abre el Crafteo Avanzado (refugios, escopetas, nukes)' },
+  mesa_trabajo: { id: 'mesa_trabajo', name: 'Mesa Crafteo Básico', icon: 'mesa_trabajo', hint: 'Abre el menú de Crafteo Básico' },
+  mesa_ingenieria: { id: 'mesa_ingenieria', name: 'Mesa Ingeniería', icon: 'mesa_ingenieria', hint: 'Abre el Crafteo Avanzado (refugios, escopetas, nukes)' },
 };
 
-export const FURNITURE_LIST: FurnitureMeta[] = Object.values(FURNITURE_CATALOG);
+export const FURNITURE_LIST: FurnitureMeta[] = Object.values(FURNITURE_CATALOG).filter((f) => f.id !== 'cama');
 
 function box(w: number, h: number, d: number, color: number, x: number, y: number, z: number): THREE.Mesh {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshBasicMaterial({ color }));
@@ -39,16 +69,18 @@ function box(w: number, h: number, d: number, color: number, x: number, y: numbe
 export function createFurnitureMesh(type: FurnitureId): THREE.Group {
   const g = new THREE.Group();
 
+  if (isBedFurniture(type)) {
+    const blanketColor = BED_COLORS[type] ?? 0xdc2626;
+    g.add(box(1.1, 0.24, 1.9, 0x92400e, 0, 0.24, 0));
+    g.add(box(1.02, 0.22, 1.32, blanketColor, 0, 0.46, 0.2));
+    g.add(box(0.86, 0.22, 0.42, 0xf8fafc, 0, 0.47, -0.62));
+    for (const lx of [-0.45, 0.45])
+      for (const lz of [-0.82, 0.82])
+        g.add(box(0.14, 0.2, 0.14, 0x5c2e0e, lx, 0.1, lz));
+    return g;
+  }
+
   switch (type) {
-    case 'cama': {
-      g.add(box(1.1, 0.24, 1.9, 0x92400e, 0, 0.24, 0));
-      g.add(box(1.02, 0.22, 1.32, 0xdc2626, 0, 0.46, 0.2));
-      g.add(box(0.86, 0.22, 0.42, 0xf8fafc, 0, 0.47, -0.62));
-      for (const lx of [-0.45, 0.45])
-        for (const lz of [-0.82, 0.82])
-          g.add(box(0.14, 0.2, 0.14, 0x5c2e0e, lx, 0.1, lz));
-      break;
-    }
     case 'mesa': {
       g.add(box(1.3, 0.12, 1.0, 0xb45309, 0, 0.78, 0));
       for (const lx of [-0.52, 0.52])

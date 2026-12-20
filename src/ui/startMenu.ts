@@ -48,7 +48,7 @@ export class StartAndPauseMenus {
           <div class="bg-slate-900/95 border-2 border-cyan-400/40 rounded-3xl max-w-2xl w-full p-4 sm:p-5 shadow-2xl max-h-[94vh] flex flex-col">
             <div class="text-center mb-3 shrink-0">
               <div class="inline-block px-3 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-[10px] font-bold mb-1">
-                TEXTURAS 64×64 • ALTURA 300/400 • CIUDADES • CAMIÓN 50 STACKS • BUS
+                WINDOWS PC + ANDROID • MEGACIUDADES • FÍSICA DE DERRUMBE • VEHÍCULOS CON BLOQUES
               </div>
               <h1 class="text-3xl sm:text-4xl font-black tracking-tight bg-gradient-to-r from-amber-300 via-cyan-300 to-emerald-300 bg-clip-text text-transparent">
                 ${FULL_TITLE}
@@ -366,8 +366,15 @@ export class StartAndPauseMenus {
               </div>
             </div>
 
+            <div class="bg-slate-800/70 rounded-2xl p-2.5 border border-slate-700 text-[10px] text-slate-300 space-y-1">
+              <div class="font-black text-cyan-300 uppercase">Controles PC (Mouse + Teclado)</div>
+              <div><b>W A S D</b>: Moverse &bull; <b>Espacio</b>: Saltar / Volar &bull; <b>Z</b>: Agacharse / Bajar &bull; <b>Shift</b>: Correr</div>
+              <div><b>Clic Izquierdo</b>: Poner / Interactuar &bull; <b>Clic Derecho</b>: Quitar / Picar bloques</div>
+              <div><b>Mouse</b>: Mirar 360° &bull; <b>E / Tab</b>: Inventario &bull; <b>1–9 / Rueda</b>: Barra &bull; <b>R</b>: Rotar &bull; <b>Esc</b>: Pausa</div>
+            </div>
+
             <button id="pm-main" class="w-full py-2.5 rounded-xl bg-slate-700 text-white font-bold text-xs">
-              🏠 Volver a Lista de Mundos
+              Volver a Lista de Mundos
             </button>
           </div>
         </div>

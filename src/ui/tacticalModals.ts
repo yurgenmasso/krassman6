@@ -214,4 +214,39 @@ export class TacticalModals {
       });
     });
   }
+
+  /**
+   * Custom Block-Built Vehicle Activation Modal (Krassman 3.0.0)
+   */
+  public openCustomVehiclePrompt(seatPos: THREE.Vector3) {
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.engine.paused = true;
+    this.overlay.innerHTML = `
+      <div class="bg-slate-900 border-4 border-cyan-400/80 rounded-2xl max-w-sm w-full p-5 text-center shadow-2xl">
+        <div class="font-black text-base text-cyan-300 mb-2">ASIENTO DE CONDUCTOR</div>
+        <div class="text-xs text-slate-300 mb-4">
+          Detecta todos los bloques y ruedas conectados a este asiento (sin incluir el suelo) para convertir tu construcción en un vehículo manejable.
+        </div>
+        <div class="flex flex-col gap-2">
+          <button id="cv-activate" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs">
+            Activar y Conducir Vehículo
+          </button>
+          <button id="cv-cancel" class="w-full py-2 rounded-xl bg-slate-700 text-white font-bold text-xs">
+            Seguir Editando Bloques
+          </button>
+        </div>
+      </div>
+    `;
+    this.overlay.classList.remove('hidden');
+    this.overlay.classList.add('flex');
+
+    this.overlay.querySelector('#cv-activate')?.addEventListener('click', () => {
+      this.close();
+      this.engine.activateCustomVehicleAt(seatPos);
+    });
+    this.overlay.querySelector('#cv-cancel')?.addEventListener('click', () => {
+      sfx.playButton();
+      this.close();
+    });
+  }
 }

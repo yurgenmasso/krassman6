@@ -1,7 +1,8 @@
 import { MAX_CHEST_SLOTS, MAX_STACK_SIZE, TRUCK_CARGO_SLOTS } from '../config/version';
-import { PlacedFurnitureRecord } from '../types';
+import { HotbarItem, PlacedFurnitureRecord } from '../types';
 import { LiveVehicle } from '../mods/vehicles';
 import { KrassmanEngine } from '../engine/gameEngine';
+import { getItemIconUrl } from './itemIcons';
 import { sfx } from '../audio/sfx';
 
 /**
@@ -55,14 +56,9 @@ export class ChestModal {
     this.engine.paused = false;
   }
 
-  private renderItemGraphic(kind: string, blockId: number | undefined, icon: string, name: string): string {
-    if (kind === 'block' && blockId) {
-      const preview = this.engine.atlas.tilePreviews.get(blockId as never);
-      if (preview) {
-        return `<img src="${preview}" class="w-6 h-6 sm:w-7 sm:h-7" style="image-rendering:pixelated" alt="${name}" />`;
-      }
-    }
-    return `<span class="text-lg sm:text-xl leading-none">${icon}</span>`;
+  private renderItemGraphic(item: HotbarItem): string {
+    const src = getItemIconUrl(this.engine.atlas, item);
+    return `<img src="${src}" class="w-6 h-6 sm:w-7 sm:h-7" style="image-rendering:pixelated" alt="${item.name}" />`;
   }
 
   private render() {
@@ -75,8 +71,8 @@ export class ChestModal {
       : [];
 
     const title = isTruck
-      ? `🚚 BAÚL DEL CAMIÓN (${entries.length} / ${maxSlots} stacks)`
-      : `🧰 COFRE (${entries.length} / ${maxSlots})`;
+      ? `BAÚL DEL CAMIÓN (${entries.length} / ${maxSlots} stacks)`
+      : `COFRE (${entries.length} / ${maxSlots})`;
     const subBadge = isTruck
       ? `Máx. ${maxSlots} × ${MAX_STACK_SIZE} ítems`
       : this.activeRecord
@@ -96,7 +92,7 @@ export class ChestModal {
       }
       return `
         <button data-slot-idx="${idx}" title="Toca para sacar ${entry.item.name}" class="chest-take-btn inv-slot h-12 sm:h-13 p-0.5 flex flex-col items-center justify-center relative hover:bg-[#f5d784]">
-          ${this.renderItemGraphic(entry.item.kind, entry.item.blockId, entry.item.icon, entry.item.name)}
+          ${this.renderItemGraphic(entry.item)}
           <span class="text-[8px] font-black truncate w-full text-center">${entry.item.name}</span>
           <span class="absolute top-0 right-0.5 text-[9px] font-black text-[#2b1d12] bg-[#f5ebd6]/90 px-0.5 rounded">${entry.count}</span>
         </button>
@@ -118,7 +114,7 @@ export class ChestModal {
             : Math.min(MAX_STACK_SIZE, item.count || 1);
         return `
           <button data-hb-idx="${idx}" title="Toca para guardar ${item.name}" class="chest-put-btn inv-slot h-12 p-0.5 flex flex-col items-center justify-center relative hover:bg-[#f5d784]">
-            ${this.renderItemGraphic(item.kind, item.blockId, item.icon, item.name)}
+            ${this.renderItemGraphic(item)}
             <span class="text-[8px] font-black truncate w-full text-center">${item.name}</span>
             <span class="absolute top-0 right-0.5 text-[9px] font-black bg-[#f5ebd6]/90 px-0.5 rounded">${count}</span>
           </button>
@@ -133,17 +129,17 @@ export class ChestModal {
             <span class="font-black text-sm sm:text-base">${title}</span>
             <span class="text-[10px] bg-[#b89f72] px-2 py-0.5 border border-[#5c4028] font-bold">${subBadge}</span>
           </div>
-          <button id="chest-close" class="inv-slot px-3 py-1 font-black text-xs hover:bg-[#f5d784]">✕ CERRAR</button>
+          <button id="chest-close" class="inv-slot px-3 py-1 font-black text-xs hover:bg-[#f5d784]">CERRAR</button>
         </div>
 
         <div class="text-[11px] font-black mb-1 flex items-center justify-between shrink-0">
-          <span>📦 CONTENIDO (toca para sacar • Máx. ${MAX_STACK_SIZE}/stack)</span>
+          <span>CONTENIDO (selecciona para sacar • Máx. ${MAX_STACK_SIZE}/stack)</span>
         </div>
         <div class="grid ${gridColsClass} gap-1 bg-[#cbb283] border-2 border-[#5c4028] p-1.5 mb-2.5 overflow-y-auto flex-1 min-h-0">
           ${slotsHtml}
         </div>
 
-        <div class="text-[11px] font-black mb-1 shrink-0">🎒 TU BARRA RÁPIDA (toca para guardar)</div>
+        <div class="text-[11px] font-black mb-1 shrink-0">TU BARRA RÁPIDA (selecciona para guardar)</div>
         <div class="grid grid-cols-9 gap-1 bg-[#cbb283] border-2 border-[#5c4028] p-1.5 shrink-0">
           ${hotbarHtml}
         </div>

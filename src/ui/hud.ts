@@ -1,12 +1,15 @@
 import { SHOTGUN_CATALOG, STATUS_EFFECT_META } from '../data/catalog';
 import { FULL_TITLE } from '../config/version';
 import { EngineSnapshot, KrassmanEngine } from '../engine/gameEngine';
-import { bindTouchAndKeyboardControls } from './touchControls';
+import { bindTouchAndKeyboardControls, isMobileTouchPlatform } from './touchControls';
+import { getItemIconUrl } from './itemIcons';
 import { sfx } from '../audio/sfx';
 
 export interface HudCallbacks {
   onOpenPause: () => void;
   onOpenInventory: () => void;
+  onToggleInventory: () => void;
+  isAnyModalOpen: () => boolean;
 }
 
 export class GameHUD {
@@ -34,6 +37,7 @@ export class GameHUD {
   private truckCargoBtn!: HTMLButtonElement;
   private passengersBtn!: HTMLButtonElement;
   private mountBtn!: HTMLButtonElement;
+  private parkCustomBtn!: HTMLButtonElement;
   private fuelBadge!: HTMLElement;
 
   private lastHotbarKey = '';
@@ -66,8 +70,10 @@ export class GameHUD {
   }
 
   private buildTemplate(): string {
+    const isMobile = isMobileTouchPlatform();
+    const mobileOnlyClass = isMobile ? '' : 'hidden';
     return `
-      <!-- Full-screen direct touch zone: Tap = Place/Interact, Hold = Break, Drag = Look -->
+      <!-- Full-screen direct touch / PC Pointer Lock zone -->
       <div id="look-zone" class="fixed inset-0 pointer-events-auto z-0"></div>
 
       <!-- Crosshair + Circular Hold-to-Break Progress Ring -->
@@ -90,11 +96,11 @@ export class GameHUD {
           <div id="survival-bars" class="hidden mt-1.5 flex items-center gap-2">
             <div class="w-24 bg-slate-950/75 border border-white/30 h-3 relative overflow-hidden">
               <div id="hp-bar" class="h-full bg-rose-500 transition-all" style="width:100%"></div>
-              <span class="absolute inset-0 text-[9px] leading-3 text-center font-black">❤️ Vida</span>
+              <span class="absolute inset-0 text-[9px] leading-3 text-center font-black">Vida</span>
             </div>
             <div class="w-24 bg-slate-950/75 border border-white/30 h-3 relative overflow-hidden">
               <div id="hunger-bar" class="h-full bg-amber-500 transition-all" style="width:100%"></div>
-              <span class="absolute inset-0 text-[9px] leading-3 text-center font-black">🍗 Hambre</span>
+              <span class="absolute inset-0 text-[9px] leading-3 text-center font-black">Hambre</span>
             </div>
           </div>
         </div>
@@ -102,17 +108,17 @@ export class GameHUD {
         <div id="effects-bar" class="flex flex-wrap items-center justify-center gap-1.5 pointer-events-none"></div>
 
         <div class="pointer-events-auto flex items-center gap-1.5">
-          <button id="btn-pause" title="Pausa y Ajustes" class="hud-btn w-10 h-10 flex items-center justify-center text-base text-white">⚙️</button>
+          <button id="btn-pause" title="Pausa y Ajustes (Esc)" class="hud-btn px-2.5 h-9 flex items-center justify-center text-xs font-black text-white">PAUSA</button>
         </div>
       </div>
 
       <!-- First-Person Equipped Hand -->
       <div id="fp-hand" class="fixed right-28 sm:right-44 bottom-24 sm:bottom-28 z-10 pointer-events-none transition-transform duration-100"></div>
 
-      <!-- BOTTOM CONTROLS (Direct Touch: NO Place/Break buttons!) -->
-      <div class="relative z-20 flex items-end justify-between gap-2 pointer-events-none">
-        <!-- Square Virtual Joystick -->
-        <div id="joystick-zone" class="pointer-events-auto w-24 h-24 sm:w-28 sm:h-28 bg-slate-900/40 border-2 border-white/35 flex items-center justify-center relative shrink-0">
+      <!-- BOTTOM CONTROLS (Auto-hides virtual joystick & touch movement buttons on PC/Windows!) -->
+      <div class="relative z-20 flex items-end ${isMobile ? 'justify-between' : 'justify-center'} gap-2 pointer-events-none">
+        <!-- Square Virtual Joystick (Mobile Only) -->
+        <div id="joystick-zone" class="${mobileOnlyClass} pointer-events-auto w-24 h-24 sm:w-28 sm:h-28 bg-slate-900/40 border-2 border-white/35 flex items-center justify-center relative shrink-0">
           <div class="absolute inset-0 pointer-events-none flex items-center justify-center text-white/25 text-xs font-bold">
             <span class="absolute top-1">▲</span>
             <span class="absolute bottom-1">▼</span>
@@ -122,26 +128,27 @@ export class GameHUD {
           <div id="joystick-knob" class="w-10 h-10 bg-white/65 border-2 border-white/90 pointer-events-none shadow"></div>
         </div>
 
-        <!-- 9-Slot Hotbar + "..." Inventory Button -->
+        <!-- 9-Slot Hotbar + "..." Inventory Button (100% Emoji-Free Canvas Icons!) -->
         <div class="pointer-events-auto flex items-center gap-0.5 bg-slate-950/65 border-2 border-white/40 p-1 max-w-full overflow-x-auto scrollbar-none">
           <div id="hotbar-slots" class="flex items-center gap-0.5"></div>
-          <button id="btn-open-inv" title="Inventario" class="hud-btn w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center text-white font-black text-sm shrink-0 ml-0.5">...</button>
+          <button id="btn-open-inv" title="Inventario (E)" class="hud-btn w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center text-white font-black text-sm shrink-0 ml-0.5">...</button>
         </div>
 
-        <!-- Right Controls (Contextual Vehicle/Rotate + Movement; NO Place/Break buttons!) -->
-        <div class="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0">
+        <!-- Right Controls (Contextual Vehicle/Rotate + Mobile Movement) -->
+        <div class="${isMobile ? '' : 'fixed right-3 bottom-3'} pointer-events-auto flex flex-col items-end gap-1.5 shrink-0">
           <div class="flex flex-wrap justify-end items-center gap-1.5 max-w-[260px]">
-            <span id="fuel-badge" class="hidden px-2 py-1 bg-slate-950/80 border border-amber-400/60 text-amber-200 text-[11px] font-black">⛽ 100%</span>
-            <button id="btn-truck-cargo" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-amber-200 border-amber-400 bg-amber-900/60">📦 BAÚL (50)</button>
-            <button id="btn-passengers" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-emerald-200 border-emerald-400 bg-emerald-900/60">👥 PASAJEROS</button>
-            <button id="btn-reload-nuke" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-yellow-200 border-yellow-400 bg-yellow-900/60">☢️ RECARGAR BOMBA</button>
-            <button id="btn-drop-nuke" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-red-200 border-red-400 bg-red-900/60">☢️ SOLTAR BOMBA</button>
-            <button id="btn-nitro" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-amber-200 border-amber-300/70">🔥 TURBO</button>
-            <button id="btn-mount" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-cyan-200 border-cyan-300/70">🚗 SUBIR</button>
+            <span id="fuel-badge" class="hidden px-2 py-1 bg-slate-950/80 border border-amber-400/60 text-amber-200 text-[11px] font-black">Combustible 100%</span>
+            <button id="btn-truck-cargo" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-amber-200 border-amber-400 bg-amber-900/60">BAÚL (50)</button>
+            <button id="btn-passengers" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-emerald-200 border-emerald-400 bg-emerald-900/60">PASAJEROS</button>
+            <button id="btn-reload-nuke" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-yellow-200 border-yellow-400 bg-yellow-900/60">RECARGAR BOMBA</button>
+            <button id="btn-drop-nuke" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-red-200 border-red-400 bg-red-900/60">SOLTAR BOMBA</button>
+            <button id="btn-nitro" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-amber-200 border-amber-300/70">TURBO</button>
+            <button id="btn-park-custom" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-emerald-200 border-emerald-400 bg-emerald-900/60">ESTACIONAR / VOLVER A BLOQUES</button>
+            <button id="btn-mount" class="hidden hud-btn px-2.5 h-9 text-xs font-black text-cyan-200 border-cyan-300/70">SUBIR</button>
             <button id="btn-rotate" title="Rotar 90° (Tecla R)" class="hidden hud-btn px-2.5 h-9 flex items-center justify-center text-xs font-black text-amber-200 border-amber-300/80 bg-amber-900/50">↻ 0°</button>
           </div>
 
-          <div class="flex items-center gap-1.5">
+          <div id="mobile-move-btns" class="${mobileOnlyClass} flex items-center gap-1.5">
             <button id="btn-sprint" title="Correr (>>)" class="hud-btn w-11 h-11 sm:w-12 sm:h-12 flex items-center justify-center text-white font-black text-sm">&gt;&gt;</button>
             <button id="btn-down" title="Bajar / Agacharse" class="hud-btn w-11 h-11 sm:w-12 sm:h-12 flex items-center justify-center text-white font-black text-base">▼</button>
             <button id="btn-up" title="Subir / Saltar" class="hud-btn w-11 h-11 sm:w-12 sm:h-12 flex items-center justify-center text-white font-black text-base">▲</button>
@@ -171,6 +178,7 @@ export class GameHUD {
     this.truckCargoBtn = this.root.querySelector('#btn-truck-cargo')!;
     this.passengersBtn = this.root.querySelector('#btn-passengers')!;
     this.mountBtn = this.root.querySelector('#btn-mount')!;
+    this.parkCustomBtn = this.root.querySelector('#btn-park-custom')!;
     this.fuelBadge = this.root.querySelector('#fuel-badge')!;
   }
 
@@ -178,7 +186,12 @@ export class GameHUD {
     const joyZone = this.root.querySelector<HTMLElement>('#joystick-zone')!;
     const joyKnob = this.root.querySelector<HTMLElement>('#joystick-knob')!;
     const lookZone = this.root.querySelector<HTMLElement>('#look-zone')!;
-    bindTouchAndKeyboardControls(this.engine, joyZone, joyKnob, lookZone, () => this.animateHand());
+    bindTouchAndKeyboardControls(this.engine, joyZone, joyKnob, lookZone, {
+      onActionVisual: () => this.animateHand(),
+      onToggleInventory: () => this.callbacks.onToggleInventory(),
+      onRequestPause: () => this.callbacks.onOpenPause(),
+      isAnyModalOpen: () => this.callbacks.isAnyModalOpen(),
+    });
 
     this.root.querySelector('#btn-pause')?.addEventListener('click', () => {
       sfx.unlock();
@@ -220,6 +233,11 @@ export class GameHUD {
     this.mountBtn.addEventListener('click', () => {
       sfx.unlock();
       this.engine.toggleVehicleMount();
+    });
+
+    this.parkCustomBtn.addEventListener('click', () => {
+      sfx.unlock();
+      this.engine.parkActiveCustomVehicle();
     });
 
     this.sprintBtn.addEventListener('click', () => {
@@ -333,15 +351,19 @@ export class GameHUD {
 
     const held = snap.hotbar[snap.activeSlot];
     const inVeh = snap.activeVehicle;
+    const inCustom = snap.activeCustomVehicle;
     const focusVeh = inVeh || snap.nearVehicle;
-    this.crosshairEl.classList.toggle('hidden', !!inVeh);
-    this.firstPersonHand.classList.toggle('hidden', !!inVeh);
+    this.crosshairEl.classList.toggle('hidden', !!inVeh || !!inCustom);
+    this.firstPersonHand.classList.toggle('hidden', !!inVeh || !!inCustom);
 
-    const canRotate = !inVeh && (held?.kind === 'structure' || held?.kind === 'furniture');
+    const canRotate = !inVeh && !inCustom && (held?.kind === 'structure' || held?.kind === 'furniture');
     this.rotateBtn.classList.toggle('hidden', !canRotate);
     if (canRotate) {
       this.rotateBtn.textContent = `↻ ${snap.placementRotationDeg}°`;
     }
+
+    // Park / Convert Custom Vehicle back to editable blocks button
+    this.parkCustomBtn.classList.toggle('hidden', !inCustom && !snap.nearCustomVehicle);
 
     // Cargo Truck 50-stack Trunk button
     const hasCargo = !!focusVeh && !!focusVeh.meta.cargoSlots;
@@ -361,16 +383,23 @@ export class GameHUD {
           : `👥 SUBIR PASAJEROS (0/${focusVeh.meta.maxPassengers})`;
     }
 
-    if (inVeh) {
+    if (inCustom) {
       this.mountBtn.classList.remove('hidden');
-      this.mountBtn.textContent = '🚪 BAJAR';
+      this.mountBtn.textContent = 'BAJAR';
+      this.nitroBtn.classList.remove('hidden');
+      this.dropNukeBtn.classList.add('hidden');
+      this.reloadNukeBtn.classList.add('hidden');
+      this.fuelBadge.classList.add('hidden');
+    } else if (inVeh) {
+      this.mountBtn.classList.remove('hidden');
+      this.mountBtn.textContent = 'BAJAR';
       this.nitroBtn.classList.toggle('hidden', !inVeh.meta.hasNitro);
       this.fuelBadge.classList.toggle('hidden', !isSurv);
-      this.fuelBadge.textContent = `⛽ ${Math.round(inVeh.fuel)}%`;
+      this.fuelBadge.textContent = `Combustible ${Math.round(inVeh.fuel)}%`;
 
       if (inVeh.meta.canDropNuke) {
         this.dropNukeBtn.classList.toggle('hidden', inVeh.nukeAmmo <= 0);
-        this.dropNukeBtn.textContent = `☢️ SOLTAR BOMBA (${inVeh.nukeAmmo}/1)`;
+        this.dropNukeBtn.textContent = `SOLTAR BOMBA (${inVeh.nukeAmmo}/1)`;
         this.reloadNukeBtn.classList.toggle('hidden', !(inVeh.nukeAmmo === 0 && snap.vehicleLanded));
       } else {
         this.dropNukeBtn.classList.add('hidden');
@@ -381,9 +410,12 @@ export class GameHUD {
       this.dropNukeBtn.classList.add('hidden');
       this.reloadNukeBtn.classList.add('hidden');
       this.fuelBadge.classList.add('hidden');
-      if (snap.nearVehicle) {
+      if (snap.nearCustomVehicle) {
         this.mountBtn.classList.remove('hidden');
-        this.mountBtn.textContent = `${snap.nearVehicle.meta.icon} SUBIR`;
+        this.mountBtn.textContent = 'CONDUCIR';
+      } else if (snap.nearVehicle) {
+        this.mountBtn.classList.remove('hidden');
+        this.mountBtn.textContent = 'SUBIR';
       } else {
         this.mountBtn.classList.add('hidden');
       }
@@ -411,13 +443,9 @@ export class GameHUD {
 
       if (!item) {
         btn.innerHTML = '';
-      } else if (item.kind === 'block' && item.blockId) {
-        const preview = this.engine.atlas.tilePreviews.get(item.blockId);
-        btn.innerHTML = preview
-          ? `<img src="${preview}" class="w-6 h-6 sm:w-7 sm:h-7" style="image-rendering:pixelated" alt="${item.name}" />`
-          : `<span class="text-base">${item.icon}</span>`;
       } else {
-        btn.innerHTML = `<span class="text-lg leading-none">${item.icon}</span>`;
+        const iconUrl = getItemIconUrl(this.engine.atlas, item);
+        btn.innerHTML = `<img src="${iconUrl}" class="w-7 h-7 sm:w-8 sm:h-8" style="image-rendering:pixelated" alt="${item.name}" />`;
       }
 
       if (item?.count && item.count > 1) {
@@ -474,18 +502,19 @@ export class GameHUD {
     }
 
     if (item.kind === 'block' && item.blockId) {
-      const preview = this.engine.atlas.tilePreviews.get(item.blockId);
+      const iconUrl = getItemIconUrl(this.engine.atlas, item);
       this.firstPersonHand.innerHTML = `
         <div class="relative w-14 h-14 sm:w-16 sm:h-16 rotate-6 drop-shadow-2xl">
-          ${preview ? `<img src="${preview}" class="w-full h-full border-2 border-black/50 shadow-xl" style="image-rendering:pixelated" alt="${item.name}" />` : ''}
+          <img src="${iconUrl}" class="w-full h-full drop-shadow-xl" style="image-rendering:pixelated" alt="${item.name}" />
           <div class="text-[10px] text-center text-white font-bold pixel-text mt-0.5 truncate max-w-[78px]">${item.name}</div>
         </div>
       `;
     } else {
+      const iconUrl = getItemIconUrl(this.engine.atlas, item);
       this.firstPersonHand.innerHTML = `
         <div class="flex flex-col items-center rotate-6 drop-shadow-xl">
-          <div class="w-12 h-12 sm:w-14 sm:h-14 bg-slate-900/55 border-2 border-white/40 flex items-center justify-center text-3xl">
-            ${item.icon}
+          <div class="w-12 h-12 sm:w-14 sm:h-14 bg-slate-900/55 border-2 border-white/40 flex items-center justify-center p-1">
+            <img src="${iconUrl}" class="w-full h-full" style="image-rendering:pixelated" alt="${item.name}" />
           </div>
           <div class="text-[10px] text-white font-bold pixel-text mt-0.5 truncate max-w-[84px]">${item.name}</div>
         </div>

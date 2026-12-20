@@ -1,18 +1,43 @@
 import { KrassmanEngine } from '../engine/gameEngine';
 import { sfx } from '../audio/sfx';
 
+export interface ControlCallbacks {
+  onActionVisual?: () => void;
+  onToggleInventory?: () => void;
+  onRequestPause?: () => void;
+  isAnyModalOpen?: () => boolean;
+}
+
 /**
- * Direct Touch Controls (Krassman 2.3.0 — NO dedicated Place/Break buttons!):
- * - Short Tap (< 220ms, drag < 10px): Place block / Interact (door, console, chest, crafting table, vehicle)
- * - Hold Steady (>= 150ms, drag < 10px): Break block/furniture with circular progress & Survival hardness!
- * - Drag (>= 10px): Smoothly rotate camera (cancels hold-to-break immediately!)
+ * Automatic Platform Detection (Krassman 3.0.0):
+ * - Returns true on Android/iOS touch devices (keeps mobile joystick & touch buttons intact)
+ * - Returns false on PC/Windows/Electron/Desktop browsers (hides mobile touch controls for clean PC HUD)
+ */
+export function isMobileTouchPlatform(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const fine = window.matchMedia?.('(pointer: fine)').matches ?? false;
+  return coarse && !fine;
+}
+
+/**
+ * Unified Mobile Touch + PC Mouse/Keyboard Controls (Krassman 3.0.0):
+ * - Mobile (Android): Direct touch (Tap = Place/Interact, Hold = Break, Drag = Look) + Virtual Joystick
+ * - PC (Windows/Desktop):
+ *   * W/A/S/D: Move | Space: Jump / Fly up (double-tap toggles flight in Creative) | Z: Crouch / Fly down | Shift: Sprint / Nitro
+ *   * Mouse (Pointer Lock): Click game screen to lock cursor & 360° look; Esc unlocks & opens Pause
+ *   * Right Click (button === 2): Break / Mine blocks (contextmenu disabled)
+ *   * Left Click (button === 0): Place blocks / Use items / Interact
+ *   * E or Tab: Toggle Inventory | Wheel or 1-9: Hotbar slot | R: Rotate | V: Mount/Dismount vehicle
  */
 export function bindTouchAndKeyboardControls(
   engine: KrassmanEngine,
   joystickZone: HTMLElement,
   joystickKnob: HTMLElement,
   lookZone: HTMLElement,
-  onActionVisual?: () => void
+  callbacks: ControlCallbacks = {}
 ) {
   let joyTouchId: number | null = null;
   let joyCenterX = 0;
@@ -61,7 +86,31 @@ export function bindTouchAndKeyboardControls(
   joystickZone.addEventListener('pointerup', (e) => { if (e.pointerId === joyTouchId) resetJoystick(); });
   joystickZone.addEventListener('pointercancel', (e) => { if (e.pointerId === joyTouchId) resetJoystick(); });
 
-  // Direct Touch Interaction: Tap = Place/Interact, Hold = Break, Drag = Look
+  // Disable right-click context menu on the game canvas/look zone
+  lookZone.addEventListener('contextmenu', (e) => e.preventDefault());
+  window.addEventListener('contextmenu', (e) => {
+    if (!engine.paused) e.preventDefault();
+  });
+
+  // Track Pointer Lock state for PC first-person camera
+  let wasPointerLocked = false;
+  document.addEventListener('pointerlockchange', () => {
+    const locked = document.pointerLockElement === lookZone;
+    if (wasPointerLocked && !locked && !engine.paused && !callbacks.isAnyModalOpen?.()) {
+      engine.setMiningHold(false);
+      callbacks.onRequestPause?.();
+    }
+    wasPointerLocked = locked;
+  });
+
+  // 360° Mouse Look when Pointer Lock is active
+  document.addEventListener('mousemove', (e) => {
+    if (document.pointerLockElement === lookZone && !engine.paused) {
+      engine.lookBy(e.movementX * 0.62, e.movementY * 0.62);
+    }
+  });
+
+  // Direct Touch Interaction (Android/Touch) + PC Mouse Buttons (Left = Place/Use, Right = Break)
   let lookPointerId: number | null = null;
   let lastX = 0;
   let lastY = 0;
@@ -82,9 +131,41 @@ export function bindTouchAndKeyboardControls(
   };
 
   lookZone.addEventListener('pointerdown', (e) => {
+    sfx.unlock();
+
+    // === PC MOUSE CONTROLS ===
+    if (e.pointerType === 'mouse') {
+      e.preventDefault();
+      if (engine.paused) return;
+
+      const isLocked = document.pointerLockElement === lookZone;
+      if (!isLocked && lookZone.requestPointerLock) {
+        try {
+          lookZone.requestPointerLock();
+        } catch {
+          // Pointer lock may be unavailable in some embedded views; fallback still works
+        }
+      }
+
+      if (e.button === 2) {
+        // EXACT PC RULE: Right Click (button === 2) = Break / Remove blocks!
+        if (engine.settings.mode === 'creativo') {
+          engine.performBreak();
+          callbacks.onActionVisual?.();
+        }
+        isHoldingBreak = true;
+        engine.setMiningHold(true);
+      } else if (e.button === 0) {
+        // EXACT PC RULE: Left Click (button === 0) = Place blocks / Use / Interact!
+        engine.performUseOrPlace();
+        callbacks.onActionVisual?.();
+      }
+      return;
+    }
+
+    // === MOBILE TOUCH CONTROLS (preserved 100%) ===
     if (lookPointerId !== null) return;
     e.preventDefault();
-    sfx.unlock();
     lookZone.setPointerCapture(e.pointerId);
     lookPointerId = e.pointerId;
     lastX = e.clientX;
@@ -104,7 +185,14 @@ export function bindTouchAndKeyboardControls(
     }
   });
 
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 2) {
+      cancelHoldBreak();
+    }
+  });
+
   lookZone.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'mouse') return;
     if (e.pointerId !== lookPointerId) return;
     e.preventDefault();
     const dx = e.clientX - lastX;
@@ -119,6 +207,7 @@ export function bindTouchAndKeyboardControls(
   });
 
   const endLook = (e: PointerEvent) => {
+    if (e.pointerType === 'mouse') return;
     if (e.pointerId !== lookPointerId) return;
     lookPointerId = null;
     const wasBreaking = isHoldingBreak;
@@ -126,13 +215,25 @@ export function bindTouchAndKeyboardControls(
     const elapsed = performance.now() - downTime;
     if (!wasBreaking && totalDrag < 10 && elapsed < 230 && !engine.paused) {
       engine.performUseOrPlace();
-      onActionVisual?.();
+      callbacks.onActionVisual?.();
     }
   };
   lookZone.addEventListener('pointerup', endLook);
   lookZone.addEventListener('pointercancel', endLook);
 
-  // Desktop keyboard fallback
+  // Mouse wheel switches hotbar slot (1-9)
+  window.addEventListener(
+    'wheel',
+    (e) => {
+      if (engine.paused) return;
+      const dir = e.deltaY > 0 ? 1 : -1;
+      const next = ((engine.activeSlot + dir) % 9 + 9) % 9;
+      engine.selectHotbarSlot(next);
+    },
+    { passive: true }
+  );
+
+  // PC Keyboard Controls
   const keys = new Set<string>();
   const syncKeys = () => {
     let mx = 0;
@@ -146,19 +247,40 @@ export function bindTouchAndKeyboardControls(
       engine.input.moveZ = mz;
     }
     engine.input.up = keys.has('Space');
-    engine.input.down = keys.has('ShiftLeft') || keys.has('KeyC');
-    engine.input.sprint = keys.has('ControlLeft') || keys.has('KeyF');
-    engine.input.nitro = keys.has('ShiftRight') || keys.has('KeyN');
+    engine.input.down = keys.has('KeyZ') || keys.has('KeyC');
+    engine.input.sprint = keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('ControlLeft');
+    engine.input.nitro = keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyN');
   };
 
   window.addEventListener('keydown', (e) => {
+    // Allow typing freely inside text/number inputs
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+    // E or Tab toggles Inventory even when paused (if inventory is open)
+    if ((e.code === 'KeyE' || e.code === 'Tab') && !e.repeat) {
+      e.preventDefault();
+      keys.clear();
+      syncKeys();
+      callbacks.onToggleInventory?.();
+      return;
+    }
+
+    if (e.code === 'Escape' && !e.repeat) {
+      if (!engine.paused && !callbacks.isAnyModalOpen?.()) {
+        e.preventDefault();
+        keys.clear();
+        syncKeys();
+        callbacks.onRequestPause?.();
+      }
+      return;
+    }
+
     if (engine.paused) return;
     if (e.code === 'Space' && !e.repeat) engine.handleUpButtonTap();
     keys.add(e.code);
-    if (e.code === 'KeyE') { engine.performUseOrPlace(); onActionVisual?.(); }
-    if (e.code === 'KeyQ' && !e.repeat) engine.setMiningHold(true);
     if (e.code === 'KeyR' && !e.repeat) engine.rotatePlacement();
-    if (e.code === 'KeyV') engine.toggleVehicleMount();
+    if (e.code === 'KeyV' && !e.repeat) engine.toggleVehicleMount();
     if (e.code.startsWith('Digit')) {
       const n = Number(e.code.replace('Digit', '')) - 1;
       if (n >= 0 && n < 9) engine.selectHotbarSlot(n);
@@ -168,7 +290,12 @@ export function bindTouchAndKeyboardControls(
 
   window.addEventListener('keyup', (e) => {
     keys.delete(e.code);
-    if (e.code === 'KeyQ') engine.setMiningHold(false);
     syncKeys();
+  });
+
+  window.addEventListener('blur', () => {
+    keys.clear();
+    syncKeys();
+    cancelHoldBreak();
   });
 }

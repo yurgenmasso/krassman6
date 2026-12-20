@@ -3,6 +3,7 @@ import {
   BlockId,
   BucketId,
   CropSeedId,
+  DyeId,
   FoodId,
   HotbarItem,
   ShotgunId,
@@ -185,7 +186,47 @@ export const BLOCK_CATALOG: Record<BlockId, BlockMeta> = {
   [BlockId.ConcreteBrown]: { id: BlockId.ConcreteBrown, name: 'Hormigón Marrón', color: '#78350f' },
   [BlockId.CraftingTable]: { id: BlockId.CraftingTable, name: 'Mesa de Crafteo', color: '#92400e' },
   [BlockId.RoadConcrete]: { id: BlockId.RoadConcrete, name: 'Carretera Hormigón', color: '#334155' },
+  // 3.0.0 Colored Flowers (10 total with FlowerRed)
+  [BlockId.FlowerYellow]: { id: BlockId.FlowerYellow, name: 'Flor Amarilla', color: '#facc15', transparent: true, walkThrough: true },
+  [BlockId.FlowerBlue]: { id: BlockId.FlowerBlue, name: 'Flor Azul', color: '#3b82f6', transparent: true, walkThrough: true },
+  [BlockId.FlowerPurple]: { id: BlockId.FlowerPurple, name: 'Flor Morada', color: '#9333ea', transparent: true, walkThrough: true },
+  [BlockId.FlowerOrange]: { id: BlockId.FlowerOrange, name: 'Flor Naranja', color: '#f97316', transparent: true, walkThrough: true },
+  [BlockId.FlowerPink]: { id: BlockId.FlowerPink, name: 'Flor Rosa', color: '#f472b6', transparent: true, walkThrough: true },
+  [BlockId.FlowerWhite]: { id: BlockId.FlowerWhite, name: 'Flor Blanca', color: '#f8fafc', transparent: true, walkThrough: true },
+  [BlockId.FlowerCyan]: { id: BlockId.FlowerCyan, name: 'Flor Cian', color: '#06b6d4', transparent: true, walkThrough: true },
+  [BlockId.FlowerMagenta]: { id: BlockId.FlowerMagenta, name: 'Flor Magenta', color: '#d946ef', transparent: true, walkThrough: true },
+  [BlockId.FlowerBlack]: { id: BlockId.FlowerBlack, name: 'Flor Negra', color: '#1e293b', transparent: true, walkThrough: true },
+  [BlockId.Wool]: { id: BlockId.Wool, name: 'Lana', color: '#f1f5f9' },
+  // 3.0.0 Custom Vehicle Building Parts
+  [BlockId.VehicleWheel]: { id: BlockId.VehicleWheel, name: 'Rueda de Vehículo', color: '#18181b' },
+  [BlockId.VehicleWheelLarge]: { id: BlockId.VehicleWheelLarge, name: 'Rueda Grande', color: '#09090b' },
+  [BlockId.VehicleSeat]: { id: BlockId.VehicleSeat, name: 'Asiento de Conductor', color: '#dc2626' },
+  [BlockId.VehicleEngine]: { id: BlockId.VehicleEngine, name: 'Motor de Vehículo', color: '#475569' },
 };
+
+export const FLOWER_BLOCKS: BlockId[] = [
+  BlockId.FlowerRed,
+  BlockId.FlowerYellow,
+  BlockId.FlowerBlue,
+  BlockId.FlowerPurple,
+  BlockId.FlowerOrange,
+  BlockId.FlowerPink,
+  BlockId.FlowerWhite,
+  BlockId.FlowerCyan,
+  BlockId.FlowerMagenta,
+  BlockId.FlowerBlack,
+];
+
+export const VEHICLE_PART_BLOCKS: BlockId[] = [
+  BlockId.VehicleWheel,
+  BlockId.VehicleWheelLarge,
+  BlockId.VehicleSeat,
+  BlockId.VehicleEngine,
+];
+
+export function isFlowerBlock(b: BlockId): boolean {
+  return b === BlockId.FlowerRed || (b >= BlockId.FlowerYellow && b <= BlockId.FlowerBlack);
+}
 
 /**
  * Returns realistic Survival break duration in seconds based on block hardness & equipped tool:
@@ -197,8 +238,11 @@ export const BLOCK_CATALOG: Record<BlockId, BlockMeta> = {
 export function getBlockBreakTime(b: BlockId, equippedToolId?: string): number {
   const meta = BLOCK_CATALOG[b];
   if (!meta) return 0.5;
-  if (meta.isLeaf || meta.isCrop || b === BlockId.FlowerRed || b === BlockId.Glass || b === BlockId.TorchBlock) {
+  if (meta.isLeaf || meta.isCrop || isFlowerBlock(b) || b === BlockId.Glass || b === BlockId.TorchBlock) {
     return 0.35;
+  }
+  if (b === BlockId.Wool) {
+    return 0.45;
   }
   if (
     b === BlockId.Grass ||
@@ -267,6 +311,7 @@ export const BASIC_BLOCKS: BlockId[] = [
   BlockId.PineWood,
   BlockId.PalmWood,
   BlockId.Planks,
+  BlockId.Wool,
   BlockId.AppleLeaves,
   BlockId.Brick,
   BlockId.Sand,
@@ -412,6 +457,20 @@ export const TOOLS_CATALOG: Array<{ id: ToolId; name: string; icon: string; hint
   },
 ];
 
+export const DYE_ITEMS: Array<{ id: DyeId; name: string; color: string; flowerBlock?: BlockId }> = [
+  { id: 'tinte_rojo', name: 'Tinte Rojo', color: '#dc2626', flowerBlock: BlockId.FlowerRed },
+  { id: 'tinte_amarillo', name: 'Tinte Amarillo', color: '#eab308', flowerBlock: BlockId.FlowerYellow },
+  { id: 'tinte_azul', name: 'Tinte Azul', color: '#2563eb', flowerBlock: BlockId.FlowerBlue },
+  { id: 'tinte_morado', name: 'Tinte Morado', color: '#7e22ce', flowerBlock: BlockId.FlowerPurple },
+  { id: 'tinte_naranja', name: 'Tinte Naranja', color: '#ea580c', flowerBlock: BlockId.FlowerOrange },
+  { id: 'tinte_rosa', name: 'Tinte Rosa', color: '#ec4899', flowerBlock: BlockId.FlowerPink },
+  { id: 'tinte_blanco', name: 'Tinte Blanco', color: '#f8fafc', flowerBlock: BlockId.FlowerWhite },
+  { id: 'tinte_cian', name: 'Tinte Cian', color: '#0891b2', flowerBlock: BlockId.FlowerCyan },
+  { id: 'tinte_magenta', name: 'Tinte Magenta', color: '#c026d3', flowerBlock: BlockId.FlowerMagenta },
+  { id: 'tinte_negro', name: 'Tinte Negro', color: '#18181b', flowerBlock: BlockId.FlowerBlack },
+  { id: 'tinte_verde', name: 'Tinte Verde', color: '#15803d' },
+];
+
 export function getToolMeta(id: ToolId): { name: string; icon: string; hint: string } {
   const t = TOOLS_CATALOG.find((x) => x.id === id);
   if (t) return t;
@@ -423,7 +482,9 @@ export function getToolMeta(id: ToolId): { name: string; icon: string; hint: str
   if (c) return c;
   const f = FOOD_ITEMS.find((x) => x.id === id);
   if (f) return { name: f.name, icon: f.icon, hint: `+${f.hunger} Hambre, +${f.hp} Vida` };
-  return { name: id, icon: '🔧', hint: '' };
+  const d = DYE_ITEMS.find((x) => x.id === id);
+  if (d) return { name: d.name, icon: d.id, hint: 'Tinte natural para camas y hormigón de colores' };
+  return { name: id, icon: id, hint: '' };
 }
 
 export const ARMOR_TIERS: Record<ArmorTier, { name: string; color: string; antiRad?: boolean }> = {

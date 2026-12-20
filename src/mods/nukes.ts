@@ -32,23 +32,23 @@ export const NUKE_CATALOG: Record<NukeId, NukeMeta> = {
   bomba_nuclear: {
     id: 'bomba_nuclear',
     name: 'Bomba Nuclear (Remota)',
-    icon: '☢️',
-    r1Crater: 6.5,
-    r2Radiation: 80,
-    r3Shockwave: 100,
+    icon: 'bomba_nuclear',
+    r1Crater: 9.0,
+    r2Radiation: 180,
+    r3Shockwave: 200,
     isNuclear: true,
     blockId: BlockId.NukeBomb,
-    hint: 'NO detona sola: colócala y actívala con el Detonador Nuclear (80m radiación / 100m onda)',
+    hint: 'NO detona sola: colócala y actívala con el Detonador Nuclear (180m radiación / 200m onda)',
   },
   misil_nuclear: {
     id: 'misil_nuclear',
     name: 'Misil Nuclear Balístico',
-    icon: '🚀',
-    r1Crater: 7.2,
-    r2Radiation: 80,
-    r3Shockwave: 100,
+    icon: 'misil_nuclear',
+    r1Crater: 10.5,
+    r2Radiation: 180,
+    r3Shockwave: 200,
     isNuclear: true,
-    hint: 'Lanzamiento balístico con radiación de 80 bloques y onda expansiva de 100 bloques',
+    hint: 'Lanzamiento balístico con radiación de 180 bloques y onda expansiva de 200 bloques',
   },
 };
 
@@ -169,6 +169,82 @@ export function createDetonator3DMesh(): THREE.Group {
   return g;
 }
 
+/**
+ * Krassman 3.0.0 EXACT 3D Silo & Ballistic Missile Model:
+ * - Long white cylindrical body
+ * - White conical nosecone with RED tip
+ * - 2-row black-and-white checkered band right below the nosecone
+ * - Two dark-gray conical exhaust nozzles at the base
+ */
+export function createSiloMissile3DMesh(withLaunchFlame = false): THREE.Group {
+  const group = new THREE.Group();
+
+  // Long white cylindrical body (y = -1.6 .. +1.2)
+  const body = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.42, 0.44, 2.8, 16),
+    new THREE.MeshBasicMaterial({ color: 0xf8fafc })
+  );
+  body.position.y = -0.2;
+  group.add(body);
+
+  // 2-row black-and-white checkered band right below the nosecone (y = 1.2 .. 1.68)
+  const checkCanvas = document.createElement('canvas');
+  checkCanvas.width = 64;
+  checkCanvas.height = 16;
+  const cctx = checkCanvas.getContext('2d')!;
+  for (let row = 0; row < 2; row++) {
+    for (let col = 0; col < 8; col++) {
+      cctx.fillStyle = (row + col) % 2 === 0 ? '#0f172a' : '#ffffff';
+      cctx.fillRect(col * 8, row * 8, 8, 8);
+    }
+  }
+  const checkTex = new THREE.CanvasTexture(checkCanvas);
+  checkTex.magFilter = THREE.NearestFilter;
+  checkTex.colorSpace = THREE.SRGBColorSpace;
+  const checkerBand = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.425, 0.425, 0.48, 16),
+    new THREE.MeshBasicMaterial({ map: checkTex })
+  );
+  checkerBand.position.y = 1.44;
+  group.add(checkerBand);
+
+  // White conical nosecone (lower part, y = 1.68 .. 2.38)
+  const noseWhite = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18, 0.42, 0.72, 16),
+    new THREE.MeshBasicMaterial({ color: 0xf8fafc })
+  );
+  noseWhite.position.y = 2.04;
+  group.add(noseWhite);
+
+  // Red pointed tip on top of nosecone (y = 2.40 .. 2.95)
+  const noseRedTip = new THREE.Mesh(
+    new THREE.ConeGeometry(0.185, 0.56, 16),
+    new THREE.MeshBasicMaterial({ color: 0xdc2626 })
+  );
+  noseRedTip.position.y = 2.68;
+  group.add(noseRedTip);
+
+  // Two dark-gray conical nozzles at the base (y = -1.6 .. -2.18)
+  const nozzleMat = new THREE.MeshBasicMaterial({ color: 0x334155 });
+  for (const nx of [-0.21, 0.21]) {
+    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.19, 0.56, 12), nozzleMat);
+    nozzle.position.set(nx, -1.86, 0);
+    group.add(nozzle);
+  }
+
+  if (withLaunchFlame) {
+    const flame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.36, 1.5, 10),
+      new THREE.MeshBasicMaterial({ color: 0xf97316 })
+    );
+    flame.rotation.x = Math.PI;
+    flame.position.y = -2.75;
+    group.add(flame);
+  }
+
+  return group;
+}
+
 export class NukeSystem {
   public linkedBombs: LinkedBombRecord[] = [];
   private activeTnts: ActiveTNT[] = [];
@@ -238,28 +314,7 @@ export class NukeSystem {
   }
 
   public launchMissile(from: THREE.Vector3, target: THREE.Vector3) {
-    const group = new THREE.Group();
-    const body = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.36, 0.42, 3.0, 12),
-      new THREE.MeshBasicMaterial({ color: 0xf1f5f9 })
-    );
-    const stripe = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.37, 0.39, 0.5, 12),
-      new THREE.MeshBasicMaterial({ color: 0x0f172a })
-    );
-    stripe.position.y = 0.6;
-    const nose = new THREE.Mesh(
-      new THREE.ConeGeometry(0.38, 1.1, 12),
-      new THREE.MeshBasicMaterial({ color: 0xef4444 })
-    );
-    nose.position.y = 2.05;
-    const flame = new THREE.Mesh(
-      new THREE.ConeGeometry(0.35, 1.3, 10),
-      new THREE.MeshBasicMaterial({ color: 0xf97316 })
-    );
-    flame.rotation.x = Math.PI;
-    flame.position.y = -2.0;
-    group.add(body, stripe, nose, flame);
+    const group = createSiloMissile3DMesh(true);
     group.position.copy(from);
     this.scene.add(group);
 

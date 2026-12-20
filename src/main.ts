@@ -23,6 +23,7 @@ const engine = new KrassmanEngine(gameContainer, {
   onOpenChest: (chestKey, rec) => chestModal.open(chestKey, rec),
   onOpenTruckCargo: (truck) => chestModal.openTruckCargo(truck),
   onSelectVaultNumber: (onPicked) => tacticalModals.openVaultNumberSelector(onPicked),
+  onOpenCustomVehiclePrompt: (seatPos) => tacticalModals.openCustomVehiclePrompt(seatPos),
 });
 
 inventoryModal = new InventoryModal(uiRoot, engine);
@@ -50,11 +51,20 @@ const menus = new StartAndPauseMenus(uiRoot, {
 
 hud = new GameHUD(uiRoot, engine, {
   onOpenPause: () => {
+    if (document.pointerLockElement) document.exitPointerLock();
     engine.paused = true;
     menus.showPauseMenu(engine.settings, engine.currentWorldName);
   },
   onOpenInventory: () => inventoryModal.open(),
+  onToggleInventory: () => {
+    if (inventoryModal.isOpen()) {
+      inventoryModal.close();
+    } else if (!engine.paused) {
+      inventoryModal.open();
+    }
+  },
+  isAnyModalOpen: () => inventoryModal.isOpen(),
 });
 
-// Show Multi-World Start Menu for Krassman 2.3.0
+// Show Multi-World Start Menu for Krassman 3.0.0
 void menus.showStartMenu(engine.settings);

@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { MAX_BUILD_Y } from '../config/version';
-import { AnimalId, BlockId, ChestSlotEntry, FurnitureId, NpcId, VaultProtectedBox } from '../types';
-import { BLOCK_CATALOG } from '../data/catalog';
+import { AnimalId, BlockId, ChestSlotEntry, FurnitureId, NpcId, NuclearEpicenterRecord, StructureId, VaultProtectedBox } from '../types';
+import { BLOCK_CATALOG, FLOWER_BLOCKS, isFlowerBlock } from '../data/catalog';
 import { ATLAS_COLS, ATLAS_ROWS, getTileForFace } from '../engine/textures';
 import { fbm2D, hash2D, hash3D, ridgedNoise2D } from './noise';
-import { stampCityBlock, stampStructure } from './structures';
+import { stampStructure } from './structures';
 
 export const CHUNK_SIZE = 16;
 export const SECTION_SIZE = 16;
@@ -31,8 +31,10 @@ export interface WorldSpawnHook {
   onNaturalVaultDoor: (vaultNumber: number, x: number, y: number, z: number, rotY: number) => void;
   onNaturalNpc: (type: NpcId, x: number, y: number, z: number) => void;
   onNaturalAnimal: (type: AnimalId, x: number, y: number, z: number) => void;
+  onNaturalSiloMissile?: (x: number, y: number, z: number) => void;
   onNaturalChestLoot?: (x: number, y: number, z: number, entries: ChestSlotEntry[]) => void;
   onNaturalVaultBox?: (box: VaultProtectedBox) => void;
+  onNuclearChunkDamaged?: (wx: number, wy: number, wz: number) => void;
   isBlockProtected?: (x: number, y: number, z: number) => boolean;
 }
 
@@ -167,9 +169,17 @@ export class InfiniteVoxelWorld {
   private liquidQueue: LiquidFlowTask[] = [];
   private liquidQueuedKeys = new Set<string>();
 
-  // Progressive chunk-batched nuclear wave effects (80/100 block radius, zero frame freeze!)
+  // Progressive chunk-batched nuclear wave effects (180/200 block radius, zero frame freeze!)
   private activeNuclearWaves: PendingNuclearWave[] = [];
-  private nuclearHistory: Array<{ cx: number; cy: number; cz: number; r1: number; r2: number; r3: number }> = [];
+  private nuclearHistory: NuclearEpicenterRecord[] = [];
+
+  public exportNuclearHistory(): NuclearEpicenterRecord[] {
+    return this.nuclearHistory.map((h) => ({ ...h }));
+  }
+
+  public importNuclearHistory(list: NuclearEpicenterRecord[]) {
+    this.nuclearHistory = list.slice(-10).map((h) => ({ ...h }));
+  }
 
   constructor(
     private opaqueMaterial: THREE.MeshBasicMaterial,
@@ -413,7 +423,7 @@ export class InfiniteVoxelWorld {
     const startY = Math.min(WORLD_Y - 1, Math.max(1, ch.highestSolidY[lz * CHUNK_SIZE + lx]));
     for (let y = startY; y >= 1; y--) {
       const b = this.getBlock(ix, y, iz);
-      if (b !== BlockId.Air && !BLOCK_CATALOG[b]?.isLeaf && b !== BlockId.FlowerRed && !BLOCK_CATALOG[b]?.isCrop) {
+      if (b !== BlockId.Air && !BLOCK_CATALOG[b]?.isLeaf && !isFlowerBlock(b) && !BLOCK_CATALOG[b]?.isCrop) {
         return y + 1;
       }
     }
@@ -592,16 +602,23 @@ export class InfiniteVoxelWorld {
           }
         }
 
-        // Biome-Adaptive Trees (Oak, Apple Tree, Pine/Spruce, Palm/Acacia!)
+        // Biome-Adaptive Trees & 10 Colored Flowers in Meadows/Forests!
         if (height > WATER_LEVEL && height < 44 && lx >= 2 && lx <= 13 && lz >= 2 && lz <= 13 && Math.hypot(wx, wz) > 8) {
           const r = hash2D(wx, wz, this.seed + 911);
           if (biome === 'pradera') {
             if (r > 0.991) this.stampBiomeTree(ch, lx, height + 1, lz, 'apple');
             else if (r > 0.985) this.stampBiomeTree(ch, lx, height + 1, lz, 'oak');
-            else if (r < 0.04) this.setChunkBlock(ch, lx, height + 1, lz, BlockId.FlowerRed);
+            else if (r < 0.065) {
+              const fIdx = Math.floor(hash2D(wx * 3 + 7, wz * 5 - 11, this.seed + 4321) * FLOWER_BLOCKS.length);
+              this.setChunkBlock(ch, lx, height + 1, lz, FLOWER_BLOCKS[fIdx % FLOWER_BLOCKS.length]);
+            }
           } else if (biome === 'bosque') {
             if (r > 0.988) this.stampBiomeTree(ch, lx, height + 1, lz, 'apple');
             else if (r > 0.958) this.stampBiomeTree(ch, lx, height + 1, lz, 'oak');
+            else if (r < 0.045) {
+              const fIdx = Math.floor(hash2D(wx * 7 - 3, wz * 3 + 13, this.seed + 4321) * FLOWER_BLOCKS.length);
+              this.setChunkBlock(ch, lx, height + 1, lz, FLOWER_BLOCKS[fIdx % FLOWER_BLOCKS.length]);
+            }
           } else if (biome === 'tundra' || (biome === 'montana' && height < 36)) {
             if (r > 0.978) {
               this.stampBiomeTree(ch, lx, height + 1, lz, 'pine');
@@ -744,19 +761,14 @@ export class InfiniteVoxelWorld {
     const { biome, height } = this.sampleColumn(wx, wz);
     if (biome === 'oceano' || height <= WATER_LEVEL + 1) return;
 
-    // 0. Large Completed Cities with Concrete Roads: exact 12-chunk grid -> guaranteed >= 12 chunks spacing!
-    const cityModX = ((cx % 12) + 12) % 12;
-    const cityModZ = ((cz % 12) + 12) % 12;
-    if (cityModX === 5 && cityModZ === 5 && biome !== 'montana' && height < 28) {
+    // 0. MASSIVE MULTI-CHUNK MEGACITIES (24×24 chunks = 384×384 blocks per metropolis, streamed chunk-by-chunk!)
+    // Placed on a 48×48 chunk macro-grid starting at offset [4..27] so spawn (0,0) stays clear while exploring
+    // reveals gigantic interconnected cities with avenues, intersections, parks & 14+ building typologies!
+    const megaX = ((cx % 48) + 48) % 48;
+    const megaZ = ((cz % 48) + 48) % 48;
+    if (megaX >= 4 && megaX < 28 && megaZ >= 4 && megaZ < 28) {
       this.spawnedStructureChunks.add(key);
-      const cityRes = stampCityBlock(
-        wx,
-        height + 1,
-        wz,
-        (x, y, z, b) => this.setBlock(x, y, z, b, true, false),
-        this.seed + cx * 31 + cz * 17
-      );
-      this.dispatchSpawnResult(cityRes);
+      this.generateMegacityChunk(cx, cz, megaX - 4, megaZ - 4);
       return;
     }
 
@@ -834,12 +846,149 @@ export class InfiniteVoxelWorld {
     }
   }
 
+  /**
+   * Streams 1 chunk (16×16) of a colossal 24×24-chunk Megacity at 60 FPS:
+   * - Wide Concrete Avenues (RoadConcrete) & Sidewalks along chunk borders
+   * - Street lamps at intersections
+   * - Zoned districts: Downtown Skyscrapers (core), Commercial/Civic (mid), Residential/Industrial (outer) + Urban Parks
+   */
+  private generateMegacityChunk(cx: number, cz: number, localCityX: number, localCityZ: number) {
+    const ch = this.chunks.get(this.chunkKey(cx, cz));
+    if (!ch) return;
+    const wx0 = cx * CHUNK_SIZE;
+    const wz0 = cz * CHUNK_SIZE;
+    const cityY = 15;
+
+    // 1. Level chunk foundation + Concrete Avenues & Sidewalks
+    for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+      for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+        // Fill base under cityY-1 if lower than cityY
+        for (let y = 1; y < cityY - 1; y++) {
+          if (this.getChunkBlock(ch, lx, y, lz) === BlockId.Air || this.getChunkBlock(ch, lx, y, lz) === BlockId.Water) {
+            this.setChunkBlock(ch, lx, y, lz, BlockId.Stone);
+          }
+        }
+        // Clear anything above cityY-1 (trees, hills, flowers)
+        for (let y = cityY; y < Math.min(WORLD_Y, cityY + 32); y++) {
+          this.setChunkBlock(ch, lx, y, lz, BlockId.Air);
+        }
+
+        const onRoad = lx <= 1 || lx >= 14 || lz <= 1 || lz >= 14;
+        const onSidewalk = !onRoad && (lx === 2 || lx === 13 || lz === 2 || lz === 13);
+        this.setChunkBlock(
+          ch,
+          lx,
+          cityY - 1,
+          lz,
+          onRoad ? BlockId.RoadConcrete : onSidewalk ? BlockId.ConcreteLightGray : BlockId.ConcreteGray
+        );
+      }
+    }
+
+    // 2. Corner Street Lamps
+    for (const lx of [2, 13]) {
+      for (const lz of [2, 13]) {
+        this.setChunkBlock(ch, lx, cityY, lz, BlockId.Fence);
+        this.setChunkBlock(ch, lx, cityY + 1, lz, BlockId.Fence);
+        this.setChunkBlock(ch, lx, cityY + 2, lz, BlockId.TorchBlock);
+      }
+    }
+
+    const r = hash2D(cx, cz, this.seed + 9091);
+
+    // 3. Urban Park chunks (~12% of city blocks) with trees & colored flowers!
+    if (r < 0.12) {
+      for (let lx = 3; lx <= 12; lx++) {
+        for (let lz = 3; lz <= 12; lz++) {
+          this.setChunkBlock(ch, lx, cityY - 1, lz, BlockId.Grass);
+          const fr = hash2D(wx0 + lx, wz0 + lz, this.seed + 515);
+          if (fr < 0.12) {
+            const fIdx = Math.floor(fr * 1000) % FLOWER_BLOCKS.length;
+            this.setChunkBlock(ch, lx, cityY, lz, FLOWER_BLOCKS[fIdx]);
+          }
+        }
+      }
+      this.stampBiomeTree(ch, 5, cityY, 5, 'oak');
+      this.stampBiomeTree(ch, 10, cityY, 10, 'apple');
+      if (r < 0.06) {
+        this.spawnHook?.onNaturalNpc('aldeano_ciudadano', wx0 + 8, cityY, wz0 + 8);
+      }
+      return;
+    }
+
+    // 4. Pick building typology by Urban District (Downtown Core / Mid Commercial-Civic / Outer Residential-Industrial)
+    const distFromCenter = Math.hypot(localCityX - 11.5, localCityZ - 11.5);
+    const downtownPool: StructureId[] = [
+      'rascacielos_escalonado',
+      'torre_vidrio',
+      'edificio_puente',
+      'torre_en_l',
+      'oficinas_azotea',
+      'edificio_ciudad_azul',
+    ];
+    const commercialPool: StructureId[] = [
+      'centro_comercial',
+      'hospital',
+      'estacion_policia',
+      'supermercado',
+      'edificio_ciudad_blanco',
+      'torre_apartamentos',
+      'oficinas_azotea',
+    ];
+    const outerPool: StructureId[] = [
+      'torre_apartamentos',
+      'edificio_ciudad_terr',
+      'fabrica_chimeneas',
+      'bodega_industrial',
+      'gasolinera',
+      'casa_comun',
+    ];
+
+    const pool = distFromCenter < 5.5 ? downtownPool : distFromCenter < 10 ? commercialPool : outerPool;
+    const pick = pool[Math.floor(r * 997) % pool.length];
+    const rot = (Math.floor(hash2D(cx + 3, cz - 5, this.seed + 303) * 4) % 4) as 0 | 1 | 2 | 3;
+
+    // Stamp building inside chunk boundaries (lx=3..12, lz=3..12 -> clipped safely to plot so avenues stay open!)
+    const res = stampStructure(
+      pick,
+      wx0 + 8,
+      cityY,
+      wz0 + 8,
+      (x, y, z, b) => {
+        const lx = x - wx0;
+        const lz = z - wz0;
+        if (lx >= 3 && lx <= 12 && lz >= 3 && lz <= 12 && y >= 1 && y < WORLD_Y) {
+          this.setChunkBlock(ch, lx, y, lz, b);
+        }
+      },
+      this.seed + cx * 37 + cz * 19,
+      rot
+    );
+
+    // Filter furniture/npcs to stay inside the chunk plot
+    res.furnitureToAdd = res.furnitureToAdd.filter(
+      (f) => f.x >= wx0 + 3 && f.x <= wx0 + 13 && f.z >= wz0 + 3 && f.z <= wz0 + 13
+    );
+    this.dispatchSpawnResult(res);
+
+    // Populate megacity avenues with citizens & guards sporadically (keeps entity count balanced)
+    if (r > 0.78) {
+      const npcType: NpcId = r > 0.92 ? 'militar_moderno' : r > 0.85 ? 'aldeano_bibliotecario' : 'aldeano_ciudadano';
+      this.spawnHook?.onNaturalNpc(npcType, wx0 + 2.5, cityY, wz0 + 8.5);
+    }
+  }
+
   private dispatchSpawnResult(res: ReturnType<typeof stampStructure>) {
     if (!this.spawnHook) return;
     for (const f of res.furnitureToAdd) this.spawnHook.onNaturalFurniture(f.type, f.x, f.y, f.z, f.rotY);
     for (const vd of res.vaultDoorsToAdd) this.spawnHook.onNaturalVaultDoor(vd.vaultNumber, vd.x, vd.y, vd.z, vd.rotY);
     for (const a of res.animalsToAdd) this.spawnHook.onNaturalAnimal(a.type, a.x, a.y, a.z);
     for (const n of res.npcsToAdd) this.spawnHook.onNaturalNpc(n.type, n.x, n.y, n.z);
+    if (res.siloMissilesToAdd && this.spawnHook.onNaturalSiloMissile) {
+      for (const sm of res.siloMissilesToAdd) {
+        this.spawnHook.onNaturalSiloMissile(sm.x, sm.y, sm.z);
+      }
+    }
     if (res.chestsLoot && this.spawnHook.onNaturalChestLoot) {
       for (const cl of res.chestsLoot) {
         this.spawnHook.onNaturalChestLoot(cl.x, cl.y, cl.z, cl.entries);
@@ -1042,8 +1191,8 @@ export class InfiniteVoxelWorld {
       r1,
       r2,
       r3,
-      currentRadius: r1 + 6,
-      expandSpeed: 24, // sweeps 100 blocks in ~4 seconds alongside the expanding dust front
+      currentRadius: r1 + 8,
+      expandSpeed: 42, // sweeps 200 blocks smoothly alongside the 10s voxel shockwave front
       chunkQueue,
     });
   }
@@ -1127,7 +1276,7 @@ export class InfiniteVoxelWorld {
             }
 
             if (horizDist <= r2) {
-              if (meta?.isLeaf || meta?.isCrop || b === BlockId.FlowerRed) {
+              if (meta?.isLeaf || meta?.isCrop || isFlowerBlock(b)) {
                 sec[sIdx] = BlockId.Air;
                 this.recordModification(wx, y, wz, BlockId.Air);
                 modified = true;
@@ -1146,13 +1295,14 @@ export class InfiniteVoxelWorld {
               this.recordModification(wx, y, wz, BlockId.Air);
               modified = true;
             } else if (BUILDING_DESTRUCTIBLE_BLOCKS.has(b)) {
-              const destroyChance = 0.28 + proximity * 0.36;
+              // Krassman 3.0.0: Stronger blast damage to buildings (triggers structural collapse!)
+              const destroyChance = 0.36 + proximity * 0.44;
               if (hash3D(wx, y, wz, 41) < destroyChance) {
                 sec[sIdx] = BlockId.Air;
                 this.recordModification(wx, y, wz, BlockId.Air);
                 modified = true;
               }
-            } else if (horizDist > r2 && meta?.isLeaf && hash3D(wx, y, wz, 99) > 0.45) {
+            } else if (horizDist > r2 && meta?.isLeaf && hash3D(wx, y, wz, 99) > 0.4) {
               sec[sIdx] = BlockId.Air;
               this.recordModification(wx, y, wz, BlockId.Air);
               modified = true;
@@ -1165,6 +1315,7 @@ export class InfiniteVoxelWorld {
     if (modified) {
       this.recomputeChunkHeightMap(ch);
       ch.dirty = true;
+      this.spawnHook?.onNuclearChunkDamaged?.(wx0 + 8, Math.max(12, Math.floor(cy)), wz0 + 8);
     }
   }
 

@@ -12,7 +12,7 @@ import { BlockId, CustomBlockDef } from '../types';
  * - Full 34x34 (and legacy 16x16) Custom Block Creator compatibility on slots 80..99
  */
 export const ATLAS_COLS = 10;
-export const ATLAS_ROWS = 12;
+export const ATLAS_ROWS = 14;
 export const TILE_SIZE = 64;
 
 export enum TileIndex {
@@ -117,6 +117,21 @@ export enum TileIndex {
   CraftingTableSide = 116,
   CraftingTableTop = 117,
   RoadConcrete = 118,
+  // 3.0.0 Colored Flowers (120..128), Wool (129) & Vehicle Parts (130..133)
+  FlowerYellow = 120,
+  FlowerBlue = 121,
+  FlowerPurple = 122,
+  FlowerOrange = 123,
+  FlowerPink = 124,
+  FlowerWhite = 125,
+  FlowerCyan = 126,
+  FlowerMagenta = 127,
+  FlowerBlack = 128,
+  Wool = 129,
+  VehicleWheel = 130,
+  VehicleWheelLarge = 131,
+  VehicleSeat = 132,
+  VehicleEngine = 133,
 }
 
 type RGBA = [number, number, number, number];
@@ -345,6 +360,7 @@ function drawLiquid64(atlas: AtlasBuffer, idx: number, baseHex: string, deepHex:
 }
 
 export interface VoxelAtlasBundle {
+  canvas: HTMLCanvasElement;
   opaqueMaterial: THREE.MeshBasicMaterial;
   transparentMaterial: THREE.MeshBasicMaterial;
   emissiveMaterial: THREE.MeshBasicMaterial;
@@ -442,24 +458,55 @@ export function createVoxelAtlas(): VoxelAtlasBundle {
   drawGrassSide(TileIndex.GrassSide, grassDark, grassMid, grassBright);
   drawGrassSide(TileIndex.IrradiatedGrassSide, hexToRgba('#854d0e'), hexToRgba('#ca8a04'), hexToRgba('#facc15'));
 
-  // 3. Stone (geological horizontal strata + micro-cracks) & Cobblestone (beveled stones + dark mortar)
+  // 3. Stone (Krassman 3.0.0 EXACT texture: uniform light gray with crisp irregular darker-gray cracks/fissures)
   atlas.drawTile(TileIndex.Stone, (px, seed) => {
-    const sDark = hexToRgba('#475569');
-    const sMid = hexToRgba('#7b8aa0');
-    const sLight = hexToRgba('#a8b7ca');
+    const sLight = hexToRgba('#d1d5db');
+    const sBase = hexToRgba('#c4cbd4');
+    const sSubtle = hexToRgba('#b6bec9');
+    const crackDark = hexToRgba('#64748b');
+    const crackDeep = hexToRgba('#475569');
+    const crackHi = hexToRgba('#e2e8f0');
+
+    // Fill crisp uniform light gray pixel-art base (2x2 pixel grid)
     for (let y = 0; y < TILE_SIZE; y++) {
       for (let x = 0; x < TILE_SIZE; x++) {
-        const strata = fbmTile(x * 0.45, y * 1.15, seed);
-        const micro = hashTile(x, y, seed + 31);
-        const crack = y % 16 === 7 && (x + y * 2) % 24 < 8 && strata < 0.42;
-        let col = strata < 0.48 ? mixRgba(sDark, sMid, strata / 0.48) : mixRgba(sMid, sLight, (strata - 0.48) / 0.52);
-        if (crack) col = shadeRgba(col, 0.65);
-        else col = shadeRgba(col, 0.92 + micro * 0.16);
-        if (x === 0 || y === 0) col = shadeRgba(col, 1.08);
-        else if (x === TILE_SIZE - 1 || y === TILE_SIZE - 1) col = shadeRgba(col, 0.85);
+        const bx = x >> 2;
+        const by = y >> 2;
+        const n = hashTile(bx, by, seed + 17);
+        let col = n > 0.72 ? sLight : n < 0.25 ? sSubtle : sBase;
+        if (x < 2 || y < 2) col = shadeRgba(col, 1.04);
+        else if (x >= TILE_SIZE - 2 || y >= TILE_SIZE - 2) col = shadeRgba(col, 0.93);
         px(x, y, col);
       }
     }
+
+    // Draw clean irregular pixel-art fracture lines (4x4 stepped pixel-art cracks)
+    const drawCrackPath = (pts: Array<[number, number]>) => {
+      for (let i = 0; i < pts.length - 1; i++) {
+        let [x0, y0] = pts[i];
+        const [x1, y1] = pts[i + 1];
+        const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+        for (let s = 0; s <= steps; s++) {
+          const cx = Math.round(x0 + ((x1 - x0) * s) / Math.max(1, steps));
+          const cy = Math.round(y0 + ((y1 - y0) * s) / Math.max(1, steps));
+          for (let dy = 0; dy < 3; dy++) {
+            for (let dx = 0; dx < 3; dx++) {
+              const pxx = cx + dx;
+              const pyy = cy + dy;
+              px(pxx, pyy, dx === 1 && dy === 1 ? crackDeep : crackDark);
+            }
+          }
+          // Subtle light highlight along lower edge of fissure
+          px(cx + 1, cy + 3, crackHi);
+        }
+      }
+    };
+
+    // Irregular branching cracks across the light-gray stone block
+    drawCrackPath([[6, 12], [18, 12], [24, 18], [38, 18], [46, 12], [56, 14]]);
+    drawCrackPath([[24, 18], [22, 30], [14, 38], [6, 40]]);
+    drawCrackPath([[38, 18], [44, 28], [40, 40], [52, 46], [58, 46]]);
+    drawCrackPath([[18, 48], [28, 44], [36, 52], [44, 54]]);
   });
 
   atlas.drawTile(TileIndex.Cobble, (px, seed) => {
@@ -976,20 +1023,74 @@ export function createVoxelAtlas(): VoxelAtlasBundle {
         px(x, y, y >= 21 && y <= 42 ? white : x % 12 < 6 ? rA : rB);
   });
   drawMicroReliefBlock(atlas, TileIndex.TNTTop, '#dc2626', '#991b1b', '#fca5a5', 0.18);
+  // 3.0.0 EXACT Nuclear Bomb Texture:
+  // Thick medium-gray outer border, thin black inner frame, interior yellow radiation hourglass/trefoil
+  // (yellow top wedge, yellow center, yellow bottom-left & bottom-right squares, gray side triangles),
+  // and two small vertical red stripes on the left and right outer gray borders!
   atlas.drawTile(TileIndex.NukeBomb, (px) => {
-    const c = (TILE_SIZE - 1) / 2;
-    const yellow = hexToRgba('#facc15');
+    const grayBorder = hexToRgba('#8b939e');
+    const grayBorderHi = hexToRgba('#9ca3af');
+    const grayBorderLo = hexToRgba('#6b7280');
     const black = hexToRgba('#0f172a');
-    const red = hexToRgba('#ef4444');
-    const steel = hexToRgba('#334155');
-    for (let y = 0; y < TILE_SIZE; y++)
+    const yellow = hexToRgba('#facc15');
+    const yellowHi = hexToRgba('#fde047');
+    const sideGray = hexToRgba('#64748b');
+    const redStripe = hexToRgba('#dc2626');
+
+    for (let y = 0; y < TILE_SIZE; y++) {
       for (let x = 0; x < TILE_SIZE; x++) {
-        if (x < 6 || y < 6 || x >= TILE_SIZE - 6 || y >= TILE_SIZE - 6) {
-          px(x, y, (x + y) % 14 < 7 ? yellow : black);
+        const inOuterBorder = x < 7 || y < 7 || x >= TILE_SIZE - 7 || y >= TILE_SIZE - 7;
+        if (inOuterBorder) {
+          // Two small vertical red stripes on the left and right outer gray borders
+          const leftRed = x >= 2 && x <= 4 && y >= 22 && y <= 41;
+          const rightRed = x >= TILE_SIZE - 5 && x <= TILE_SIZE - 3 && y >= 22 && y <= 41;
+          if (leftRed || rightRed) {
+            px(x, y, redStripe);
+          } else if (x === 0 || y === 0) {
+            px(x, y, grayBorderHi);
+          } else if (x === TILE_SIZE - 1 || y === TILE_SIZE - 1) {
+            px(x, y, grayBorderLo);
+          } else {
+            px(x, y, grayBorder);
+          }
+          continue;
+        }
+
+        // Thin black inner frame (7..8 and 55..56)
+        const inBlackFrame = x < 9 || y < 9 || x >= TILE_SIZE - 9 || y >= TILE_SIZE - 9;
+        if (inBlackFrame) {
+          px(x, y, black);
+          continue;
+        }
+
+        // Interior (9..54 => 46x46)
+        const dx = x - 31.5;
+        const dy = y - 31.5;
+        const distCenter = Math.hypot(dx, dy);
+
+        // Center yellow radiation core
+        if (distCenter <= 6.5) {
+          px(x, y, distCenter <= 3.2 ? yellowHi : yellow);
+          continue;
+        }
+
+        // Top yellow wedge/triangle pointing down to center
+        const inTopWedge = dy < -2 && Math.abs(dx) <= Math.abs(dy) * 0.95 + 3;
+        // Bottom-left and bottom-right yellow corner blocks
+        const inBotLeft = x >= 10 && x <= 25 && y >= 39 && y <= 53;
+        const inBotRight = x >= 38 && x <= 53 && y >= 39 && y <= 53;
+
+        if (inTopWedge || inBotLeft || inBotRight) {
+          px(x, y, (x + y) % 16 === 0 ? yellowHi : yellow);
+        } else if (Math.abs(dx) > Math.abs(dy) * 0.85) {
+          // Lateral gray triangles on left and right
+          px(x, y, sideGray);
         } else {
-          px(x, y, Math.hypot(x - c, y - c) < 14 ? red : steel);
+          // Dark separator between bottom yellow squares and core
+          px(x, y, black);
         }
       }
+    }
   });
 
   // 20 Custom Block Slots (80..99)
@@ -1080,7 +1181,122 @@ export function createVoxelAtlas(): VoxelAtlasBundle {
     }
   });
 
-  // Commit entire 640x768 ImageData to canvas in one single blit!
+  // 3.0.0: 9 Additional Colored Flowers (120..128)
+  const drawFlowerTile = (idx: number, petalHex: string, centerHex: string, style: number) => {
+    const stem = hexToRgba('#16a34a');
+    const stemDark = hexToRgba('#15803d');
+    const leaf = hexToRgba('#22c55e');
+    const petal = hexToRgba(petalHex);
+    const petalHi = shadeRgba(petal, 1.18);
+    const center = hexToRgba(centerHex);
+    atlas.drawTile(idx, (px) => {
+      // Stem + leaves
+      for (let y = 26; y < TILE_SIZE; y++) {
+        px(31, y, stem);
+        px(32, y, stem);
+        px(33, y, stemDark);
+      }
+      for (let i = 0; i < 9; i++) {
+        px(23 + i, 44 - Math.floor(i / 2), leaf);
+        px(23 + i, 45 - Math.floor(i / 2), stemDark);
+        px(34 + i, 50 - Math.floor(i / 2), leaf);
+        px(34 + i, 51 - Math.floor(i / 2), stemDark);
+      }
+      // Blossom shape variations
+      for (let y = 8; y <= 34; y++) {
+        for (let x = 18; x <= 46; x++) {
+          const dx = x - 32;
+          const dy = y - 20;
+          const d = Math.hypot(dx, dy);
+          const ang = Math.atan2(dy, dx);
+          const petals = style % 2 === 0 ? 5 : 6;
+          const rim = 8.5 + Math.cos(ang * petals) * 3.0;
+          if (d <= rim) {
+            px(x, y, d < 3.6 ? center : d < rim - 2.2 ? petalHi : petal);
+          }
+        }
+      }
+    });
+  };
+  drawFlowerTile(TileIndex.FlowerYellow, '#facc15', '#92400e', 0);
+  drawFlowerTile(TileIndex.FlowerBlue, '#3b82f6', '#fef08a', 1);
+  drawFlowerTile(TileIndex.FlowerPurple, '#9333ea', '#fde047', 0);
+  drawFlowerTile(TileIndex.FlowerOrange, '#f97316', '#fef08a', 1);
+  drawFlowerTile(TileIndex.FlowerPink, '#f472b6', '#ffffff', 0);
+  drawFlowerTile(TileIndex.FlowerWhite, '#f8fafc', '#facc15', 1);
+  drawFlowerTile(TileIndex.FlowerCyan, '#06b6d4', '#e0f2fe', 0);
+  drawFlowerTile(TileIndex.FlowerMagenta, '#d946ef', '#fef08a', 1);
+  drawFlowerTile(TileIndex.FlowerBlack, '#1e293b', '#ef4444', 0);
+
+  // Wool (soft woven white wool block)
+  drawMicroReliefBlock(atlas, TileIndex.Wool, '#f1f5f9', '#cbd5e1', '#ffffff', 0.16);
+
+  // 3.0.0 Custom Vehicle Parts: Wheel, Large Wheel, Driver Seat, Engine
+  const drawWheelTile = (idx: number, rimRadius: number) => {
+    const tire = hexToRgba('#111827');
+    const tireTread = hexToRgba('#1f2937');
+    const rim = hexToRgba('#cbd5e1');
+    const rimDark = hexToRgba('#64748b');
+    const hub = hexToRgba('#0f172a');
+    atlas.drawTile(idx, (px) => {
+      for (let y = 0; y < TILE_SIZE; y++) {
+        for (let x = 0; x < TILE_SIZE; x++) {
+          const d = Math.hypot(x - 31.5, y - 31.5);
+          if (d < 5) px(x, y, hub);
+          else if (d < rimRadius) {
+            const spoke = Math.abs(x - 31.5) < 3 || Math.abs(y - 31.5) < 3;
+            px(x, y, spoke ? rim : rimDark);
+          } else if (d < 29) {
+            px(x, y, (x + y) % 6 < 2 ? tireTread : tire);
+          } else {
+            px(x, y, hexToRgba('#09090b'));
+          }
+        }
+      }
+    });
+  };
+  drawWheelTile(TileIndex.VehicleWheel, 14);
+  drawWheelTile(TileIndex.VehicleWheelLarge, 18);
+
+  // Vehicle Driver Seat (red racing cushion + dark steering wheel icon)
+  atlas.drawTile(TileIndex.VehicleSeat, (px) => {
+    const frame = hexToRgba('#1e293b');
+    const seatRed = hexToRgba('#dc2626');
+    const seatDark = hexToRgba('#991b1b');
+    const wheelRing = hexToRgba('#0f172a');
+    const chrome = hexToRgba('#e2e8f0');
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        if (x < 5 || y < 5 || x >= TILE_SIZE - 5 || y >= TILE_SIZE - 5) {
+          px(x, y, frame);
+        } else {
+          const d = Math.hypot(x - 31.5, y - 31.5);
+          if (d >= 11 && d <= 16) px(x, y, wheelRing);
+          else if (d < 5) px(x, y, chrome);
+          else if (d < 11 && (Math.abs(y - 31.5) < 2.5 || (y > 31 && Math.abs(x - 31.5) < 2.5))) px(x, y, wheelRing);
+          else px(x, y, y % 8 < 2 ? seatDark : seatRed);
+        }
+      }
+    }
+  });
+
+  // Vehicle Engine (brushed steel block with exhaust pipes & yellow hazard strip)
+  atlas.drawTile(TileIndex.VehicleEngine, (px, seed) => {
+    const steel = hexToRgba('#475569');
+    const hi = hexToRgba('#94a3b8');
+    const dark = hexToRgba('#1e293b');
+    const yellow = hexToRgba('#facc15');
+    for (let y = 0; y < TILE_SIZE; y++) {
+      for (let x = 0; x < TILE_SIZE; x++) {
+        if (x < 4 || y < 4 || x >= TILE_SIZE - 4 || y >= TILE_SIZE - 4) px(x, y, dark);
+        else if (y >= 46 && y <= 52) px(x, y, (x + y) % 10 < 5 ? yellow : dark);
+        else if (y >= 12 && y <= 38 && x % 10 < 4) px(x, y, dark);
+        else px(x, y, shadeRgba(x % 10 === 4 ? hi : steel, 0.94 + hashTile(x, y, seed) * 0.12));
+      }
+    }
+  });
+
+  // Commit entire 640x896 ImageData to canvas in one single blit!
   ctx.putImageData(atlas.imageData, 0, 0);
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -1116,7 +1332,7 @@ export function createVoxelAtlas(): VoxelAtlasBundle {
     tilePreviews.set(bId, pCanvas.toDataURL());
   };
 
-  for (let b = 1; b <= BlockId.RoadConcrete; b++) {
+  for (let b = 1; b <= BlockId.VehicleEngine; b++) {
     refreshPreview(b as BlockId, getTileForFace(b as BlockId, 'side'));
   }
 
@@ -1142,7 +1358,7 @@ export function createVoxelAtlas(): VoxelAtlasBundle {
     refreshPreview(def.blockId, tIdx);
   };
 
-  return { opaqueMaterial, transparentMaterial, emissiveMaterial, tilePreviews, updateCustomBlockTile };
+  return { canvas, opaqueMaterial, transparentMaterial, emissiveMaterial, tilePreviews, updateCustomBlockTile };
 }
 
 export function getTileForFace(block: BlockId, faceDir: 'top' | 'bottom' | 'side'): number {
@@ -1244,6 +1460,20 @@ export function getTileForFace(block: BlockId, faceDir: 'top' | 'bottom' | 'side
     case BlockId.ConcretePink: return TileIndex.ConcretePink;
     case BlockId.ConcreteMagenta: return TileIndex.ConcreteMagenta;
     case BlockId.ConcreteBrown: return TileIndex.ConcreteBrown;
+    case BlockId.FlowerYellow: return TileIndex.FlowerYellow;
+    case BlockId.FlowerBlue: return TileIndex.FlowerBlue;
+    case BlockId.FlowerPurple: return TileIndex.FlowerPurple;
+    case BlockId.FlowerOrange: return TileIndex.FlowerOrange;
+    case BlockId.FlowerPink: return TileIndex.FlowerPink;
+    case BlockId.FlowerWhite: return TileIndex.FlowerWhite;
+    case BlockId.FlowerCyan: return TileIndex.FlowerCyan;
+    case BlockId.FlowerMagenta: return TileIndex.FlowerMagenta;
+    case BlockId.FlowerBlack: return TileIndex.FlowerBlack;
+    case BlockId.Wool: return TileIndex.Wool;
+    case BlockId.VehicleWheel: return TileIndex.VehicleWheel;
+    case BlockId.VehicleWheelLarge: return TileIndex.VehicleWheelLarge;
+    case BlockId.VehicleSeat: return TileIndex.VehicleSeat;
+    case BlockId.VehicleEngine: return TileIndex.VehicleEngine;
     default:
       if (block >= BlockId.Custom1 && block <= BlockId.Custom20) {
         return TileIndex.Custom1 + (block - BlockId.Custom1);
