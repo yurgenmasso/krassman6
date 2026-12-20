@@ -5,7 +5,7 @@ export default defineConfig({
   plugins: [tailwindcss()],
   base: './',
   build: {
-    target: 'es2020',
+    target: 'chrome108',
     outDir: 'dist',
     sourcemap: false,
     minify: 'esbuild',

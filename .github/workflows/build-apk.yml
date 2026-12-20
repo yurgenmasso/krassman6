@@ -1,4 +1,4 @@
-name: Compilar Krassman 3.0.0 (Android APK + Windows EXE)
+name: Compilar Krassman 3.0.1 (Android + Windows 8.1/10)
 
 on:
   push:
@@ -45,7 +45,7 @@ jobs:
       - name: Subir APK descargable como Artefacto
         uses: actions/upload-artifact@v4
         with:
-          name: Krassman-3.0.0-Android-APK
+          name: Krassman-3.0.1-Android-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
 
@@ -67,12 +67,21 @@ jobs:
           npm ci
           npm run build
 
-      - name: Empaquetar ejecutable portable Windows x64 (.exe)
-        run: npx electron-builder --win portable
+      - name: Empaquetar carpeta lista para Windows 8.1 y Windows 10 (Electron 22.3.27)
+        run: npx electron-builder --win dir --x64
 
-      - name: Subir EXE descargable como Artefacto
+      - name: Verificar existencia de Krassman.exe
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "release/win-unpacked/Krassman.exe")) {
+            Write-Error "No se encontró release/win-unpacked/Krassman.exe"
+            exit 1
+          }
+          Get-Item "release/win-unpacked/Krassman.exe" | Select-Object Name, Length
+
+      - name: Subir carpeta Windows lista para usar como Artefacto
         uses: actions/upload-artifact@v4
         with:
-          name: Krassman-3.0.0-Windows-EXE
-          path: release/Krassman-3.0.0-Windows.exe
+          name: Krassman-3.0.1-Windows-Win81-Win10
+          path: release/win-unpacked/
           retention-days: 30
